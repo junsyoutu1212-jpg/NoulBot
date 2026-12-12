@@ -92,15 +92,33 @@ npm start       # node dist/index.js
 [감시] 백그라운드 감시를 시작했습니다.
 ```
 
+## 테스트
+
+코드를 고친 뒤에는 아래 명령으로 전체 테스트를 돌려 주세요.
+
+```bash
+npm test        # node:test + tsx — 492개 테스트
+npm run typecheck   # 타입 검사만 (tsc --noEmit)
+```
+
+- `tests/unit/*.test.ts` 에 저장소·경제·보안·인증·로블록스 래퍼·감시·이벤트·명령어 테스트가 있습니다.
+- 69개 슬래시 명령어가 모두 로드되는지, 이름이 중복되지 않는지, `data.toJSON()` 이 디스코드 규격에 맞는지도 검사합니다.
+- 디스코드/로블록스에 실제로 접속하지 않습니다. `tests/helpers/fakes.ts` 의 가짜 상호작용과 `noblox.js` 응답 대체로 동작합니다.
+- 테스트는 임시 폴더(`os.tmpdir()`)에만 데이터를 쓰므로 `data/noulbot.json` 을 건드리지 않습니다.
+- `npm run build` 는 `src/` 만 컴파일합니다. (`tsconfig.json` 의 `include`/`exclude` 에 `tests` 제외) Wispbyte 512MB 환경에서 빌드가 무거워지지 않습니다.
+
 ## 폴더 구조
 
 ```
 NoulBot
 ├── .env.example
 ├── package.json
-├── tsconfig.json            # strict, src → dist
+├── tsconfig.json            # strict, src → dist (tests 는 빌드 제외)
 ├── ROADMAP.md               # 70개 기능 로드맵
 ├── data/                    # 실행 중 자동 생성 (noulbot.json)
+├── tests                    # node:test 자동 테스트 (492개)
+│   ├── helpers/             # 가짜 디스코드 상호작용·로블록스 응답
+│   └── unit/                # 저장소·서비스·이벤트·명령어 테스트
 └── src
     ├── index.ts             # 진입점: 설정 검증, 명령어/이벤트 등록, 감시 시작
     ├── deploy-commands.ts   # 슬래시 명령어 등록 (npm run deploy)
@@ -142,6 +160,8 @@ NoulBot
 - **인증 흐름**: `/인증 시작 닉네임` → 프로필 **소개(About)** 에 코드 입력 → `/인증 확인`
 - **베팅**은 하루 한도(`/안티어뷰징 설정 베팅한도`)를 넘으면 자동으로 막힙니다.
 - **레이드 자동 잠금**은 서버 인증 수준을 10분간 "높음"으로 올렸다가 되돌립니다.
+- **날짜 경계**는 기본 `Asia/Seoul` 기준이라 자정(00:00 KST)에 출석·하루 베팅 한도가 초기화됩니다. (`BOT_TIME_ZONE` 으로 변경 가능)
+- 저장 파일이 손상되면 지우지 않고 `noulbot.json.corrupt-<시각>` 으로 백업한 뒤 빈 저장소로 시작합니다.
 - **경고**는 `/경고` 로 부여하고 `/경고목록` 으로 확인합니다. 누적 3회가 되면 봇이 **멤버 타임아웃** 권한을 가진 경우 10분 타임아웃을 걸며, `/경고해제` 로 지웁니다.
 - **감사 로그 감시**는 `/감사로그감시 켜기` 로 켜야 동작하며, 30초마다 설정 주기를 확인합니다.
 - 일부 재미 명령어(`/아바타배틀`, `/그룹운세`)는 실제 대전이 아니라 재미용 가상 결과입니다.

@@ -1,0 +1,19 @@
+# 의존성
+node_modules/
+
+# 빌드 결과물 (tsc outDir)
+dist/
+
+# 환경 변수 (봇 토큰·로블록스 쿠키가 들어 있으므로 절대 커밋하지 않습니다)
+.env
+.env.local
+
+# 로그
+*.log
+npm-debug.log*
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
