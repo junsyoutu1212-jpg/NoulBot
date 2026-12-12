@@ -1,3 +1,4 @@
+import { PermissionFlagsBits } from 'discord.js';
 import type { Client, GuildMember } from 'discord.js';
 
 import { COLORS } from '../lib/constants';
@@ -21,6 +22,15 @@ export async function handleGuildMemberUpdate(
   const added = newMember.roles.cache.filter(
     (role) => !oldMember.roles.cache.has(role.id) && lockedRoles[role.id],
   );
+
+  if (!added.size) return;
+
+  // 봇이 역할을 회수할 수 없는 상태라면 시도만 반복하며 오류 로그를 쌓게 됩니다.
+  const me = newMember.guild.members.me;
+  if (!me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    console.warn('[역할잠금] 봇에 "역할 관리" 권한이 없어 잠긴 역할을 회수하지 못했습니다.');
+    return;
+  }
 
   for (const role of added.values()) {
     try {

@@ -1,4 +1,4 @@
-import { MessageFlags } from 'discord.js';
+import { ApplicationCommandOptionType, MessageFlags } from 'discord.js';
 import type { ChatInputCommandInteraction, Client, GuildMember, Interaction } from 'discord.js';
 
 import { COLORS } from '../lib/constants';
@@ -68,18 +68,6 @@ export async function handleInteraction(client: Client, interaction: Interaction
 
   try {
     await command.execute(interaction);
-
-    if (guildId) {
-      await logEvent(client, guildId, command.category ?? 'system', {
-        title: `/${command.data.name} 사용`,
-        description: `채널: <#${interaction.channelId}>`,
-        fields: [
-          { name: '사용자', value: `${interaction.user.tag} (${interaction.user.id})`, inline: true },
-          { name: '옵션', value: optionsSummary(interaction), inline: false },
-        ],
-        color: COLORS.primary,
-      });
-    }
   } catch (error) {
     console.error(`[명령 오류] /${interaction.commandName}`, error);
 
@@ -102,6 +90,24 @@ export async function handleInteraction(client: Client, interaction: Interaction
         color: COLORS.danger,
       });
     }
+    return;
+  }
+
+  // 명령은 성공했으므로, 사용 기록 저장/전송이 실패해도 오류 응답을 보내지 않습니다.
+  if (guildId) {
+    try {
+      await logEvent(client, guildId, command.category ?? 'system', {
+        title: `/${command.data.name} 사용`,
+        description: `채널: <#${interaction.channelId}>`,
+        fields: [
+          { name: '사용자', value: `${interaction.user.tag} (${interaction.user.id})`, inline: true },
+          { name: '옵션', value: optionsSummary(interaction), inline: false },
+        ],
+        color: COLORS.primary,
+      });
+    } catch (error) {
+      console.error(`[로그] /${interaction.commandName} 사용 기록 실패:`, error);
+    }
   }
 }
 
@@ -109,6 +115,11 @@ function optionsSummary(interaction: ChatInputCommandInteraction): string {
   const parts: string[] = [];
 
   for (const option of interaction.options.data) {
+    if (option.type === ApplicationCommandOptionType.Subcommand || option.type === ApplicationCommandOptionType.SubcommandGroup) {
+      parts.push(`[${option.name}]`);
+      continue;
+    }
+
     const value = (option as { value?: unknown }).value;
     if (value === undefined) continue;
     parts.push(`${option.name}: ${String(value)}`);

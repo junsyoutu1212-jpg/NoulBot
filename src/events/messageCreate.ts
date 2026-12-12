@@ -51,12 +51,23 @@ export async function handleMessage(client: Client, message: Message): Promise<v
   const now = Date.now();
   wallet.messages += 1;
 
-  if (wallet.lastMessageAt && now - wallet.lastMessageAt < antiAbuse.pointCooldownSec * 1000) {
+  const cooldownSec = Number.isFinite(antiAbuse.pointCooldownSec)
+    ? Math.max(0, Math.trunc(antiAbuse.pointCooldownSec))
+    : 0;
+  const cooldownMs = cooldownSec * 1000;
+  const last = wallet.lastMessageAt;
+
+  // 서버 시계가 뒤로 가 lastMessageAt 이 미래가 된 경우에는 쿨타임을 무시합니다.
+  if (cooldownMs > 0 && typeof last === 'number' && last <= now && now - last < cooldownMs) {
     store.saveWallet(wallet, guildId);
     return;
   }
 
   wallet.lastMessageAt = now;
-  wallet.points += Math.max(1, antiAbuse.pointsPerMessage);
   store.saveWallet(wallet, guildId);
+
+  const points = Number.isFinite(antiAbuse.pointsPerMessage)
+    ? Math.max(1, Math.trunc(antiAbuse.pointsPerMessage))
+    : 2;
+  store.addPoints(guildId, message.author.id, points);
 }
