@@ -1,0 +1,118 @@
+import { MessageFlags } from 'discord.js';
+import type { ChatInputCommandInteraction, Client, GuildMember, Interaction } from 'discord.js';
+
+import { COLORS } from '../lib/constants';
+import { isStaff } from '../lib/guards';
+import { logEvent } from '../services/logger';
+import * as store from '../services/store';
+
+/**
+ * 슬래시 명령어 라우터
+ * - 블랙리스트 사용자 차단
+ * - `/명령어권한설정` 역할 제한
+ * - 카테고리별 상세 로그 + 오류 처리
+ */
+export async function handleInteraction(client: Client, interaction: Interaction): Promise<void> {
+  if (interaction.isAutocomplete()) {
+    const command = client.commands.get(interaction.commandName);
+    if (!command?.autocomplete) {
+      await interaction.respond([]).catch(() => {});
+      return;
+    }
+
+    try {
+      await command.autocomplete(interaction);
+    } catch (error) {
+      console.error(`[자동완성 오류] /${interaction.commandName}`, error);
+    }
+    return;
+  }
+
+  if (!interaction.isChatInputCommand()) return;
+
+  const command = client.commands.get(interaction.commandName);
+  if (!command) return;
+
+  const guildId = interaction.guildId;
+  const member = interaction.member as GuildMember | null;
+
+  const link = store.getVerified(interaction.user.id);
+  if (link && store.isBlacklisted(link.robloxId)) {
+    await interaction
+      .reply({
+        content: '블랙리스트에 등록된 로블록스 계정과 연결된 사용자입니다. 관리자에게 문의해 주세요.',
+        flags: MessageFlags.Ephemeral,
+      })
+      .catch(() => {});
+
+    if (guildId) {
+      await logEvent(client, guildId, 'security', {
+        title: '⛔ 블랙리스트 사용자 명령 시도',
+        description: `${interaction.user.tag} 님이 \`/${interaction.commandName}\` 을(를) 시도했습니다.`,
+        fields: [{ name: '연결된 로블록스', value: `${link.robloxName} (${link.robloxId})`, inline: true }],
+        color: COLORS.danger,
+      });
+    }
+    return;
+  }
+
+  if (guildId && member && !isStaff(member, client.config.adminRoleId)) {
+    const allowedRoles = store.getCommandRoles(guildId, command.data.name);
+    if (allowedRoles.length && !allowedRoles.some((roleId) => member.roles.cache.has(roleId))) {
+      await interaction
+        .reply({ content: '이 명령어를 사용할 수 있는 역할이 아닙니다.', flags: MessageFlags.Ephemeral })
+        .catch(() => {});
+      return;
+    }
+  }
+
+  try {
+    await command.execute(interaction);
+
+    if (guildId) {
+      await logEvent(client, guildId, command.category ?? 'system', {
+        title: `/${command.data.name} 사용`,
+        description: `채널: <#${interaction.channelId}>`,
+        fields: [
+          { name: '사용자', value: `${interaction.user.tag} (${interaction.user.id})`, inline: true },
+          { name: '옵션', value: optionsSummary(interaction), inline: false },
+        ],
+        color: COLORS.primary,
+      });
+    }
+  } catch (error) {
+    console.error(`[명령 오류] /${interaction.commandName}`, error);
+
+    const payload = {
+      content: '명령을 처리하는 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+      flags: MessageFlags.Ephemeral,
+    } as const;
+
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(payload).catch(() => {});
+    } else {
+      await interaction.reply(payload).catch(() => {});
+    }
+
+    if (guildId) {
+      const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+      await logEvent(client, guildId, 'system', {
+        title: '⚠️ 명령 실행 오류',
+        description: `\`/${interaction.commandName}\` 실행 중 오류가 발생했습니다.\n\`\`\`${detail.slice(0, 900)}\`\`\``,
+        color: COLORS.danger,
+      });
+    }
+  }
+}
+
+function optionsSummary(interaction: ChatInputCommandInteraction): string {
+  const parts: string[] = [];
+
+  for (const option of interaction.options.data) {
+    const value = (option as { value?: unknown }).value;
+    if (value === undefined) continue;
+    parts.push(`${option.name}: ${String(value)}`);
+  }
+
+  return parts.join(', ').slice(0, 300) || '-';
+}
