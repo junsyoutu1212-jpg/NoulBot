@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS, truncate } from '../../lib/constants';
+import { COLORS, todayKey, truncate } from '../../lib/constants';
 import { ensureGuild, resolveRobloxTarget } from '../../lib/guards';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
@@ -22,7 +22,7 @@ const command: BotCommand = {
     if (!user) return;
 
     const owner = store.getVerifiedByRoblox(user.id);
-    const created = user.created ? user.created.toISOString().slice(0, 10) : '알 수 없음';
+    const created = user.created ? todayKey(user.created) : '알 수 없음';
 
     const embed = new EmbedBuilder()
       .setTitle(`${user.displayName} (@${user.name})`)
