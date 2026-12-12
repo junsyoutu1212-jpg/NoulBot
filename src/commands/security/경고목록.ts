@@ -1,7 +1,7 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import type { GuildMember } from 'discord.js';
 
-import { COLORS, truncate } from '../../lib/constants';
+import { COLORS, discordTime, truncate } from '../../lib/constants';
 import { ensureGuild, isStaff, respondError } from '../../lib/guards';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
@@ -49,8 +49,7 @@ const command: BotCommand = {
 
     const shown = warnings.slice(0, MAX_SHOWN);
     const lines = shown.map((warning) => {
-      const stamp = Math.floor(Date.parse(warning.timestamp) / 1000);
-      return `**#${warning.id}** · <t:${stamp}:D> · <@${warning.moderatorId}>\n${truncate(warning.reason, 200)}`;
+      return `**#${warning.id}** · ${discordTime(warning.timestamp, 'D')} · <@${warning.moderatorId}>\n${truncate(warning.reason, 200)}`;
     });
 
     const embed = new EmbedBuilder()
