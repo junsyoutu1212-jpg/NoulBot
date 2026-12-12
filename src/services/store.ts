@@ -130,6 +130,17 @@ export interface RaidState {
   previousVerificationLevel?: number;
 }
 
+export interface WarningEntry {
+  /** 서버 안에서 매겨지는 경고 번호 */
+  id: number;
+  /** 경고를 받은 디스코드 유저 */
+  userId: string;
+  /** 경고를 준 관리자 */
+  moderatorId: string;
+  reason: string;
+  timestamp: string;
+}
+
 export interface LogRecord {
   at: string;
   guildId: string;
@@ -152,6 +163,8 @@ interface Database {
   wallets: Record<string, Wallet>;
   logs: LogRecord[];
   raids: Record<string, RaidState>;
+  /** guildId -> 경고 목록 (번호는 서버마다 1부터) */
+  warnings: Record<string, WarningEntry[]>;
 }
 
 const MAX_LOGS = 1000;
@@ -236,6 +249,7 @@ function emptyDatabase(): Database {
     wallets: {},
     logs: [],
     raids: {},
+    warnings: {},
   };
 }
 
@@ -258,6 +272,7 @@ function load(): Database {
       wallets: parsed.wallets ?? {},
       logs: parsed.logs ?? [],
       raids: parsed.raids ?? {},
+      warnings: parsed.warnings ?? {},
     };
   } catch {
     database = emptyDatabase();
@@ -629,6 +644,63 @@ export function getLogs(guildId: string, category?: LogCategory, limit = 10): Lo
     .logs.filter((log) => log.guildId === guildId && (!category || log.category === category))
     .slice(-limit)
     .reverse();
+}
+
+/* ------------------------------------------------------------------ 경고 */
+
+export function listWarnings(guildId: string, userId?: string): WarningEntry[] {
+  const all = db().warnings[guildId] ?? [];
+  return userId ? all.filter((warning) => warning.userId === userId) : [...all];
+}
+
+export function countWarnings(guildId: string, userId: string): number {
+  return (db().warnings[guildId] ?? []).filter((warning) => warning.userId === userId).length;
+}
+
+/** 경고를 추가하고 서버 안에서 매겨진 번호를 돌려줍니다. */
+export function addWarning(
+  guildId: string,
+  entry: { userId: string; moderatorId: string; reason: string },
+): WarningEntry {
+  const list = db().warnings[guildId] ?? (db().warnings[guildId] = []);
+  const id = list.reduce((max, warning) => Math.max(max, warning.id), 0) + 1;
+
+  const record: WarningEntry = {
+    id,
+    userId: entry.userId,
+    moderatorId: entry.moderatorId,
+    reason: entry.reason,
+    timestamp: new Date().toISOString(),
+  };
+
+  list.push(record);
+  save();
+  return record;
+}
+
+/** 번호로 경고 하나를 지웁니다. 그 유저의 경고가 아니면 null. */
+export function removeWarning(guildId: string, userId: string, id: number): WarningEntry | null {
+  const list = db().warnings[guildId] ?? [];
+  const index = list.findIndex((warning) => warning.userId === userId && warning.id === id);
+  if (index < 0) return null;
+
+  const [removed] = list.splice(index, 1);
+  save();
+  return removed ?? null;
+}
+
+/** 한 유저의 경고를 모두 지우고 지운 개수를 돌려줍니다. */
+export function clearWarnings(guildId: string, userId: string): number {
+  const list = db().warnings[guildId] ?? [];
+  const remaining = list.filter((warning) => warning.userId !== userId);
+  const removed = list.length - remaining.length;
+
+  if (removed > 0) {
+    db().warnings[guildId] = remaining;
+    save();
+  }
+
+  return removed;
 }
 
 /* ------------------------------------------------------------------ 레이드 */
