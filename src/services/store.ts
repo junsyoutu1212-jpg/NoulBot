@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { CommandCategory } from '../types/command';
-import { todayKey } from '../lib/constants';
+import { addDaysToKey, MAX_POINTS, todayKey } from '../lib/constants';
 
 /**
  * NoulBot 영구 저장소
@@ -11,9 +11,23 @@ import { todayKey } from '../lib/constants';
  * JSON 파일 하나에 원자적으로(임시 파일 → rename) 저장합니다.
  * - Windows 에서도 Python/VS Build Tools 없이 설치됩니다.
  * - DATA_DIR 환경 변수로 저장 위치를 바꿀 수 있습니다. (기본: ./data)
+ *
+ * 모든 쓰기는 `save()` 를 거쳐 200ms 안에 한 번만 디스크에 기록됩니다.
+ * 봇 종료 시에는 `saveNow()` 로 즉시 기록합니다.
  */
 
 export type LogCategory = CommandCategory | 'economy' | 'shop' | 'system';
+
+export const LOG_CATEGORIES: readonly LogCategory[] = [
+  'auth',
+  'security',
+  'group',
+  'user',
+  'fun',
+  'economy',
+  'shop',
+  'system',
+];
 
 export interface VerifiedUser {
   discordId: string;
@@ -168,10 +182,26 @@ interface Database {
 }
 
 const MAX_LOGS = 1000;
+const MAX_PREVIOUS_LINKS = 10;
+const MAX_WARNING_REASON = 300;
+const SAVE_DEBOUNCE_MS = 200;
 
-const dataDir = process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data');
-const dataFile = path.join(dataDir, 'noulbot.json');
-const tempFile = path.join(dataDir, 'noulbot.json.tmp');
+/* --------------------------------------------------------------- 경로/로드 */
+
+/**
+ * 데이터 경로는 모듈을 불러오는 시점이 아니라 처음 쓸 때 계산합니다.
+ * 이렇게 해야 테스트나 운영 중 `DATA_DIR` 변경이 즉시 반영되고,
+ * 다른 모듈을 import 하는 것만으로 폴더가 만들어지지 않습니다.
+ */
+function dataPaths(): { dir: string; file: string; temp: string } {
+  const dir = process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data');
+  return { dir, file: path.join(dir, 'noulbot.json'), temp: path.join(dir, 'noulbot.json.tmp') };
+}
+
+/** 저장 파일의 실제 경로 (운영 점검·백업용) */
+export function getDataFilePath(): string {
+  return dataPaths().file;
+}
 
 export const DEFAULT_ANTI_ABUSE: AntiAbuseConfig = {
   chatPointsEnabled: true,
@@ -256,25 +286,56 @@ function emptyDatabase(): Database {
 let database: Database | null = null;
 let saveTimer: NodeJS.Timeout | null = null;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 읽을 수 없는 파일은 지우지 않고 옆에 `.corrupt-<시각>` 으로 옮겨 둡니다.
+ * 운영 중 갑자기 모든 기록이 사라진 것처럼 보이는 일을 막고,
+ * 나중에 원인을 확인할 수 있게 하기 위해서입니다.
+ */
+function quarantineCorruptFile(reason: unknown): void {
+  const { file } = dataPaths();
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backup = `${file}.corrupt-${stamp}`;
+    fs.renameSync(file, backup);
+    console.error(`[저장소] 데이터 파일을 읽지 못해 백업했습니다: ${backup}`, reason);
+  } catch (error) {
+    console.error('[저장소] 손상된 데이터 파일 백업 실패:', error);
+  }
+}
+
 function load(): Database {
   if (database) return database;
 
+  const { file } = dataPaths();
+
   try {
-    const raw = fs.readFileSync(dataFile, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<Database>;
+    const raw = fs.readFileSync(file, 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+
+    if (!isRecord(parsed)) {
+      throw new TypeError('데이터 파일의 최상위 값이 객체가 아닙니다.');
+    }
+
     database = {
       ...emptyDatabase(),
       ...parsed,
-      verified: parsed.verified ?? {},
-      pending: parsed.pending ?? {},
-      blacklist: parsed.blacklist ?? {},
-      guilds: parsed.guilds ?? {},
-      wallets: parsed.wallets ?? {},
-      logs: parsed.logs ?? [],
-      raids: parsed.raids ?? {},
-      warnings: parsed.warnings ?? {},
+      version: typeof parsed.version === 'number' ? parsed.version : 1,
+      verified: isRecord(parsed.verified) ? (parsed.verified as Database['verified']) : {},
+      pending: isRecord(parsed.pending) ? (parsed.pending as Database['pending']) : {},
+      blacklist: isRecord(parsed.blacklist) ? (parsed.blacklist as Database['blacklist']) : {},
+      guilds: isRecord(parsed.guilds) ? (parsed.guilds as Database['guilds']) : {},
+      wallets: isRecord(parsed.wallets) ? (parsed.wallets as Database['wallets']) : {},
+      logs: Array.isArray(parsed.logs) ? (parsed.logs as LogRecord[]) : [],
+      raids: isRecord(parsed.raids) ? (parsed.raids as Database['raids']) : {},
+      warnings: isRecord(parsed.warnings) ? (parsed.warnings as Database['warnings']) : {},
     };
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') quarantineCorruptFile(error);
     database = emptyDatabase();
   }
 
@@ -283,10 +344,12 @@ function load(): Database {
 
 function flush(): void {
   if (!database) return;
+  const { dir, file, temp } = dataPaths();
+
   try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(tempFile, JSON.stringify(database, null, 2), 'utf8');
-    fs.renameSync(tempFile, dataFile);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(temp, JSON.stringify(database, null, 2), 'utf8');
+    fs.renameSync(temp, file);
   } catch (error) {
     console.error('[저장소] 저장 실패:', error);
   }
@@ -298,7 +361,7 @@ export function save(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     flush();
-  }, 200);
+  }, SAVE_DEBOUNCE_MS);
   saveTimer.unref?.();
 }
 
@@ -311,53 +374,112 @@ export function saveNow(): void {
   flush();
 }
 
+/**
+ * 메모리 캐시를 버리고 디스크에서 다시 읽습니다.
+ * 백업 복원이나 테스트에서 파일을 직접 바꾼 뒤 사용합니다.
+ */
+export function reloadFromDisk(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  database = null;
+  load();
+}
+
 function db(): Database {
   return load();
+}
+
+/* ------------------------------------------------------------------ 숫자 */
+
+/** 유한한 정수만 통과시키고, 아니면 null 을 돌려줍니다. */
+function toInteger(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.trunc(value);
+}
+
+/** 소수·NaN·Infinity 를 허용하지 않는 정수 검사 (포인트 증감 금액용) */
+function toStrictInteger(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return null;
+  return value;
+}
+
+function clampPoints(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(MAX_POINTS, Math.max(0, Math.trunc(value)));
+}
+
+function normalizeId(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeRobloxId(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) return null;
+  return value;
 }
 
 /* ------------------------------------------------------------------ 인증 */
 
 export function getVerified(discordId: string): VerifiedUser | null {
-  return db().verified[discordId] ?? null;
+  const key = normalizeId(discordId);
+  if (!key) return null;
+  return db().verified[key] ?? null;
 }
 
 export function getVerifiedByRoblox(robloxId: number): VerifiedUser | null {
-  return Object.values(db().verified).find((entry) => entry.robloxId === robloxId) ?? null;
+  const id = normalizeRobloxId(robloxId);
+  if (id === null) return null;
+  return Object.values(db().verified).find((entry) => entry.robloxId === id) ?? null;
 }
 
 export function listVerified(): VerifiedUser[] {
   return Object.values(db().verified);
 }
 
+/**
+ * 디스코드 계정과 로블록스 계정을 연결합니다.
+ * 이미 연결이 있었다면 이전 기록에 남기고(최근 10개), 대기 중인 인증은 지웁니다.
+ */
 export function setVerified(
   discordId: string,
   robloxId: number,
   robloxName: string,
 ): VerifiedUser {
-  const previousEntry = db().verified[discordId];
+  const key = normalizeId(discordId);
+  const id = normalizeRobloxId(robloxId);
+  if (!key) throw new TypeError('setVerified: discordId 가 비어 있습니다.');
+  if (id === null) throw new TypeError('setVerified: robloxId 는 1 이상의 정수여야 합니다.');
+
+  const name = String(robloxName ?? '').trim() || String(id);
+  const previousEntry = db().verified[key];
+
+  const previous = previousEntry
+    ? [
+        ...previousEntry.previous,
+        { robloxId: previousEntry.robloxId, robloxName: previousEntry.robloxName, at: previousEntry.verifiedAt },
+      ].slice(-MAX_PREVIOUS_LINKS)
+    : [];
+
   const entry: VerifiedUser = {
-    discordId,
-    robloxId,
-    robloxName,
+    discordId: key,
+    robloxId: id,
+    robloxName: name,
     verifiedAt: new Date().toISOString(),
-    previous: previousEntry
-      ? [
-          ...previousEntry.previous,
-          { robloxId: previousEntry.robloxId, robloxName: previousEntry.robloxName, at: previousEntry.verifiedAt },
-        ]
-      : [],
+    previous,
   };
 
-  db().verified[discordId] = entry;
-  delete db().pending[discordId];
+  db().verified[key] = entry;
+  delete db().pending[key];
   save();
   return entry;
 }
 
 export function removeVerified(discordId: string): VerifiedUser | null {
-  const entry = db().verified[discordId] ?? null;
+  const key = normalizeId(discordId);
+  const entry = key ? db().verified[key] ?? null : null;
   if (entry) {
-    delete db().verified[discordId];
+    delete db().verified[key];
     save();
   }
   return entry;
@@ -366,17 +488,35 @@ export function removeVerified(discordId: string): VerifiedUser | null {
 /* --------------------------------------------------------------- 인증 코드 */
 
 export function setPending(entry: PendingVerification): PendingVerification {
-  db().pending[entry.discordId] = entry;
+  const key = normalizeId(entry.discordId);
+  const id = normalizeRobloxId(entry.robloxId);
+  if (!key) throw new TypeError('setPending: discordId 가 비어 있습니다.');
+  if (id === null) throw new TypeError('setPending: robloxId 는 1 이상의 정수여야 합니다.');
+  if (!entry.code) throw new TypeError('setPending: code 가 비어 있습니다.');
+
+  const record: PendingVerification = {
+    discordId: key,
+    robloxId: id,
+    robloxName: String(entry.robloxName ?? '').trim() || String(id),
+    code: entry.code,
+    expiresAt: Math.floor(entry.expiresAt),
+  };
+
+  db().pending[key] = record;
   save();
-  return entry;
+  return record;
 }
 
+/** 만료된 대기 코드는 읽는 순간 정리하고 null 을 돌려줍니다. */
 export function getPending(discordId: string): PendingVerification | null {
-  const entry = db().pending[discordId];
+  const key = normalizeId(discordId);
+  if (!key) return null;
+
+  const entry = db().pending[key];
   if (!entry) return null;
 
-  if (entry.expiresAt <= Date.now()) {
-    delete db().pending[discordId];
+  if (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()) {
+    delete db().pending[key];
     save();
     return null;
   }
@@ -385,22 +525,53 @@ export function getPending(discordId: string): PendingVerification | null {
 }
 
 export function clearPending(discordId: string): void {
-  if (db().pending[discordId]) {
-    delete db().pending[discordId];
+  const key = normalizeId(discordId);
+  if (key && db().pending[key]) {
+    delete db().pending[key];
     save();
   }
+}
+
+/** 만료된 대기 코드를 한 번에 정리하고 지운 개수를 돌려줍니다. */
+export function pruneExpiredPending(now = Date.now()): number {
+  const pending = db().pending;
+  let removed = 0;
+
+  for (const [key, entry] of Object.entries(pending)) {
+    if (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) {
+      delete pending[key];
+      removed += 1;
+    }
+  }
+
+  if (removed > 0) save();
+  return removed;
 }
 
 /* ------------------------------------------------------------- 블랙리스트 */
 
 export function addBlacklist(entry: BlacklistEntry): BlacklistEntry {
-  db().blacklist[String(entry.robloxId)] = entry;
+  const id = normalizeRobloxId(entry.robloxId);
+  if (id === null) throw new TypeError('addBlacklist: robloxId 는 1 이상의 정수여야 합니다.');
+
+  const record: BlacklistEntry = {
+    robloxId: id,
+    robloxName: String(entry.robloxName ?? '').trim() || String(id),
+    reason: String(entry.reason ?? '').trim().slice(0, MAX_WARNING_REASON) || '사유 없음',
+    addedBy: String(entry.addedBy ?? '').trim() || '알 수 없음',
+    addedAt: entry.addedAt || new Date().toISOString(),
+  };
+
+  db().blacklist[String(id)] = record;
   save();
-  return entry;
+  return record;
 }
 
 export function removeBlacklist(robloxId: number): BlacklistEntry | null {
-  const key = String(robloxId);
+  const id = normalizeRobloxId(robloxId);
+  if (id === null) return null;
+
+  const key = String(id);
   const entry = db().blacklist[key] ?? null;
   if (entry) {
     delete db().blacklist[key];
@@ -410,7 +581,9 @@ export function removeBlacklist(robloxId: number): BlacklistEntry | null {
 }
 
 export function isBlacklisted(robloxId: number): boolean {
-  return Boolean(db().blacklist[String(robloxId)]);
+  const id = normalizeRobloxId(robloxId);
+  if (id === null) return false;
+  return Boolean(db().blacklist[String(id)]);
 }
 
 export function listBlacklist(): BlacklistEntry[] {
@@ -434,25 +607,37 @@ function defaultGuild(): GuildSettings {
   };
 }
 
+/**
+ * 서버 설정을 돌려줍니다. (없으면 기본값으로 만들어 저장)
+ *
+ * 반환값은 저장소의 실제 객체이므로, 호출한 쪽에서 값을 바꾼 뒤 `save()` 해야 합니다.
+ * 저장 파일에 일부 항목이 빠져 있어도 기본값으로 채워 항상 완전한 모양을 유지합니다.
+ */
 export function getGuild(guildId: string): GuildSettings {
-  const stored = db().guilds[guildId];
+  const key = normalizeId(guildId);
+  if (!key) throw new TypeError('getGuild: guildId 가 비어 있습니다.');
 
-  if (stored) {
+  const stored = db().guilds[key];
+
+  if (stored && isRecord(stored)) {
     const defaults = defaultGuild();
-    stored.logChannels ??= {};
-    stored.commandPermissions ??= {};
-    stored.lockedRoles ??= {};
-    stored.shop ??= {};
-    stored.antiAbuse = { ...defaults.antiAbuse, ...stored.antiAbuse };
+    if (!isRecord(stored.logChannels)) stored.logChannels = {};
+    if (!isRecord(stored.commandPermissions)) stored.commandPermissions = {};
+    if (!isRecord(stored.lockedRoles)) stored.lockedRoles = {};
+    if (!isRecord(stored.shop)) stored.shop = {};
+
+    const antiAbuse = isRecord(stored.antiAbuse) ? stored.antiAbuse : {};
+    stored.antiAbuse = { ...defaults.antiAbuse, ...(antiAbuse as Partial<AntiAbuseConfig>) };
     stored.monitors = {
-      auditLog: { ...defaults.monitors.auditLog, ...stored.monitors?.auditLog },
-      cursor: { ...stored.monitors?.cursor },
+      auditLog: { ...defaults.monitors.auditLog, ...(stored.monitors?.auditLog ?? {}) },
+      cursor: { ...(stored.monitors?.cursor ?? {}) },
     };
+    if (typeof stored.blockAltAccounts !== 'boolean') stored.blockAltAccounts = defaults.blockAltAccounts;
     return stored;
   }
 
   const created = defaultGuild();
-  db().guilds[guildId] = created;
+  db().guilds[key] = created;
   save();
   return created;
 }
@@ -465,6 +650,10 @@ export function updateGuild(guildId: string, patch: Partial<GuildSettings>): Gui
 }
 
 export function setLogChannel(guildId: string, category: LogCategory, channelId: string | null): void {
+  if (!LOG_CATEGORIES.includes(category)) {
+    throw new TypeError(`setLogChannel: 알 수 없는 로그 분류입니다. (${String(category)})`);
+  }
+
   const settings = getGuild(guildId);
   if (channelId) settings.logChannels[category] = channelId;
   else delete settings.logChannels[category];
@@ -473,6 +662,7 @@ export function setLogChannel(guildId: string, category: LogCategory, channelId:
 
 export function getLogChannel(guildId: string, category: LogCategory): string | undefined {
   const settings = getGuild(guildId);
+  if (!LOG_CATEGORIES.includes(category)) return settings.defaultLogChannel;
   return settings.logChannels[category] ?? settings.defaultLogChannel;
 }
 
@@ -484,27 +674,37 @@ export function clearLogChannels(guildId: string): void {
 
 export function setCommandRoles(guildId: string, commandName: string, roleIds: string[]): void {
   const settings = getGuild(guildId);
-  if (roleIds.length) settings.commandPermissions[commandName] = roleIds;
-  else delete settings.commandPermissions[commandName];
+  const name = String(commandName ?? '').trim();
+  if (!name) return;
+
+  const cleaned = [...new Set(roleIds.map((id) => String(id).trim()).filter(Boolean))];
+  if (cleaned.length) settings.commandPermissions[name] = cleaned;
+  else delete settings.commandPermissions[name];
   save();
 }
 
 export function getCommandRoles(guildId: string, commandName: string): string[] {
-  return getGuild(guildId).commandPermissions[commandName] ?? [];
+  return getGuild(guildId).commandPermissions[String(commandName ?? '').trim()] ?? [];
 }
 
 /* --------------------------------------------------------------- 역할 잠금 */
 
 export function lockRole(guildId: string, roleId: string, addedBy: string): void {
+  const key = normalizeId(roleId);
+  if (!key) return;
+
   const settings = getGuild(guildId);
-  settings.lockedRoles[roleId] = { addedBy, addedAt: new Date().toISOString() };
+  settings.lockedRoles[key] = { addedBy, addedAt: new Date().toISOString() };
   save();
 }
 
 export function unlockRole(guildId: string, roleId: string): boolean {
+  const key = normalizeId(roleId);
+  if (!key) return false;
+
   const settings = getGuild(guildId);
-  const existed = Boolean(settings.lockedRoles[roleId]);
-  delete settings.lockedRoles[roleId];
+  const existed = Boolean(settings.lockedRoles[key]);
+  delete settings.lockedRoles[key];
   save();
   return existed;
 }
@@ -520,54 +720,85 @@ function walletKey(guildId: string, userId: string): string {
   return `${guildId}:${userId}`;
 }
 
+/**
+ * 저장 파일이 오래되었거나 손으로 고쳐졌어도 지갑이 항상 올바른 모양이 되게 합니다.
+ * (음수 포인트, NaN, 문자열 인벤토리 값 등을 막습니다.)
+ */
+function normalizeWallet(raw: Partial<Wallet>, userId: string): Wallet {
+  const inventory: Record<string, number> = {};
+  if (isRecord(raw.inventory)) {
+    for (const [itemId, count] of Object.entries(raw.inventory)) {
+      const value = toInteger(count);
+      if (value !== null && value > 0) inventory[itemId] = value;
+    }
+  }
+
+  const titles = Array.isArray(raw.titles)
+    ? [...new Set(raw.titles.filter((title): title is string => typeof title === 'string' && Boolean(title)))]
+    : [];
+
+  return {
+    ...raw,
+    userId,
+    points: clampPoints(toInteger(raw.points) ?? 0),
+    streak: Math.max(0, toInteger(raw.streak) ?? 0),
+    messages: Math.max(0, toInteger(raw.messages) ?? 0),
+    lastMessageAt: toInteger(raw.lastMessageAt) ?? undefined,
+    betTotal: Math.max(0, toInteger(raw.betTotal) ?? 0),
+    inventory,
+    titles,
+    equippedTitle: typeof raw.equippedTitle === 'string' ? raw.equippedTitle : undefined,
+  };
+}
+
 export function getWallet(guildId: string, userId: string): Wallet {
   const key = walletKey(guildId, userId);
   const existing = db().wallets[key];
-  if (existing) {
-    const wallet: Wallet = {
-      ...existing,
-      userId,
-      points: existing.points ?? 0,
-      streak: existing.streak ?? 0,
-      messages: existing.messages ?? 0,
-      betTotal: existing.betTotal ?? 0,
-      inventory: existing.inventory ?? {},
-      titles: existing.titles ?? [],
-    };
+
+  if (existing && isRecord(existing)) {
+    const wallet = normalizeWallet(existing, userId);
     db().wallets[key] = wallet;
     return wallet;
   }
 
-  const wallet: Wallet = {
-    userId,
-    points: 0,
-    streak: 0,
-    messages: 0,
-    betTotal: 0,
-    inventory: {},
-    titles: [],
-  };
+  const wallet = normalizeWallet({}, userId);
   db().wallets[key] = wallet;
   save();
   return wallet;
 }
 
 export function saveWallet(wallet: Wallet, guildId: string): void {
-  db().wallets[walletKey(guildId, wallet.userId)] = wallet;
+  if (!wallet?.userId) return;
+  db().wallets[walletKey(guildId, wallet.userId)] = normalizeWallet(wallet, wallet.userId);
   save();
 }
 
+/** 포인트를 더합니다. (0 이하·NaN 은 무시) */
 export function addPoints(guildId: string, userId: string, amount: number): Wallet {
   const wallet = getWallet(guildId, userId);
-  wallet.points = Math.max(0, wallet.points + amount);
+  const delta = toStrictInteger(amount);
+  if (delta === null || delta <= 0) return wallet;
+
+  wallet.points = clampPoints(wallet.points + delta);
   saveWallet(wallet, guildId);
   return wallet;
 }
 
+/**
+ * 포인트를 차감합니다. 잔액이 부족하거나 금액이 올바르지 않으면 false.
+ *
+ * 금액이 음수·소수·NaN 이면 차감 대신 포인트가 늘어날 수 있으므로,
+ * 반드시 1 이상의 정수만 통과시킵니다.
+ */
 export function spendPoints(guildId: string, userId: string, amount: number): boolean {
   const wallet = getWallet(guildId, userId);
-  if (wallet.points < amount) return false;
-  wallet.points -= amount;
+  const cost = toStrictInteger(amount);
+  if (cost === null || cost <= 0) return false;
+
+  wallet.points = clampPoints(wallet.points);
+  if (wallet.points < cost) return false;
+
+  wallet.points = clampPoints(wallet.points - cost);
   saveWallet(wallet, guildId);
   return true;
 }
@@ -575,45 +806,60 @@ export function spendPoints(guildId: string, userId: string, amount: number): bo
 export function getBetTotal(guildId: string, userId: string): number {
   const wallet = getWallet(guildId, userId);
   const today = todayKey();
+
   if (wallet.betDate !== today) {
     wallet.betDate = today;
     wallet.betTotal = 0;
     saveWallet(wallet, guildId);
   }
+
   return wallet.betTotal;
 }
 
 export function addBetTotal(guildId: string, userId: string, amount: number): void {
+  const delta = toStrictInteger(amount);
+  if (delta === null || delta <= 0) return;
+
   const wallet = getWallet(guildId, userId);
   const today = todayKey();
+
   if (wallet.betDate !== today) {
     wallet.betDate = today;
     wallet.betTotal = 0;
   }
-  wallet.betTotal += amount;
+
+  wallet.betTotal = clampPoints(wallet.betTotal + delta);
   saveWallet(wallet, guildId);
 }
 
 export function getTopWallets(guildId: string, limit = 10): Wallet[] {
+  const count = Math.min(100, Math.max(1, toInteger(limit) ?? 10));
+
   return Object.entries(db().wallets)
     .filter(([key]) => key.startsWith(`${guildId}:`))
-    .map(([, wallet]) => wallet)
+    .map(([, wallet]) => normalizeWallet(wallet, wallet.userId))
     .sort((a, b) => b.points - a.points)
-    .slice(0, limit);
+    .slice(0, count);
 }
 
+/**
+ * 출석 체크. 하루에 한 번만 보상하고, 연속 출석일수에 따라 50~150P 를 줍니다.
+ * 이미 출석했다면 reward 0 을 돌려줍니다.
+ */
 export function checkIn(guildId: string, userId: string): { wallet: Wallet; reward: number; streak: number } {
   const wallet = getWallet(guildId, userId);
   const today = todayKey();
+
   if (wallet.lastCheckIn === today) {
     return { wallet, reward: 0, streak: wallet.streak };
   }
 
-  const yesterday = todayKey(new Date(Date.now() - 86400000));
-  wallet.streak = wallet.lastCheckIn === yesterday ? wallet.streak + 1 : 1;
+  const yesterday = addDaysToKey(today, -1);
+  wallet.streak = Math.min(100_000, wallet.lastCheckIn === yesterday ? wallet.streak + 1 : 1);
   wallet.lastCheckIn = today;
+
   const reward = 50 + Math.min(wallet.streak, 10) * 10;
-  wallet.points += reward;
+  wallet.points = clampPoints(wallet.points + reward);
   saveWallet(wallet, guildId);
 
   return { wallet, reward, streak: wallet.streak };
@@ -621,12 +867,19 @@ export function checkIn(guildId: string, userId: string): { wallet: Wallet; rewa
 
 /* ------------------------------------------------------------------ 상점 */
 
+export function isShopItemId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9_]{1,32}$/i.test(value);
+}
+
 export function getShopItems(guildId: string): ShopItem[] {
-  const custom = Object.values(getGuild(guildId).shop);
+  const custom = Object.values(getGuild(guildId).shop).filter(
+    (item): item is ShopItem => isRecord(item) && isShopItemId(item.id) && typeof item.name === 'string',
+  );
   return [...DEFAULT_SHOP, ...custom];
 }
 
 export function getShopItem(guildId: string, itemId: string): ShopItem | null {
+  if (typeof itemId !== 'string') return null;
   return getShopItems(guildId).find((item) => item.id === itemId) ?? null;
 }
 
@@ -640,9 +893,11 @@ export function addLog(record: LogRecord): void {
 }
 
 export function getLogs(guildId: string, category?: LogCategory, limit = 10): LogRecord[] {
+  const count = Math.min(MAX_LOGS, Math.max(1, toInteger(limit) ?? 10));
+
   return db()
     .logs.filter((log) => log.guildId === guildId && (!category || log.category === category))
-    .slice(-limit)
+    .slice(-count)
     .reverse();
 }
 
@@ -650,7 +905,8 @@ export function getLogs(guildId: string, category?: LogCategory, limit = 10): Lo
 
 export function listWarnings(guildId: string, userId?: string): WarningEntry[] {
   const all = db().warnings[guildId] ?? [];
-  return userId ? all.filter((warning) => warning.userId === userId) : [...all];
+  const filtered = userId ? all.filter((warning) => warning.userId === userId) : all;
+  return filtered.map((warning) => ({ ...warning }));
 }
 
 export function countWarnings(guildId: string, userId: string): number {
@@ -663,13 +919,13 @@ export function addWarning(
   entry: { userId: string; moderatorId: string; reason: string },
 ): WarningEntry {
   const list = db().warnings[guildId] ?? (db().warnings[guildId] = []);
-  const id = list.reduce((max, warning) => Math.max(max, warning.id), 0) + 1;
+  const id = list.reduce((max, warning) => Math.max(max, toInteger(warning.id) ?? 0), 0) + 1;
 
   const record: WarningEntry = {
     id,
     userId: entry.userId,
     moderatorId: entry.moderatorId,
-    reason: entry.reason,
+    reason: String(entry.reason ?? '').trim().slice(0, MAX_WARNING_REASON) || '사유 없음',
     timestamp: new Date().toISOString(),
   };
 
@@ -705,11 +961,28 @@ export function clearWarnings(guildId: string, userId: string): number {
 
 /* ------------------------------------------------------------------ 레이드 */
 
+/** 레이드 잠금 상태의 복사본을 돌려줍니다. (호출한 쪽이 저장 없이 바꾸지 못하게) */
 export function getRaid(guildId: string): RaidState {
-  return db().raids[guildId] ?? { locked: false, until: 0 };
+  const stored = db().raids[guildId];
+  if (!stored || !isRecord(stored)) return { locked: false, until: 0 };
+
+  return {
+    locked: Boolean(stored.locked),
+    until: toInteger(stored.until) ?? 0,
+    ...(toInteger(stored.previousVerificationLevel) !== null
+      ? { previousVerificationLevel: toInteger(stored.previousVerificationLevel) as number }
+      : {}),
+  };
 }
 
 export function setRaid(guildId: string, state: RaidState): void {
-  db().raids[guildId] = state;
+  const until = toInteger(state.until) ?? 0;
+  const level = toInteger(state.previousVerificationLevel);
+
+  db().raids[guildId] = {
+    locked: Boolean(state.locked),
+    until: Math.max(0, until),
+    ...(level !== null && level >= 0 && level <= 4 ? { previousVerificationLevel: level } : {}),
+  };
   save();
 }

@@ -47,29 +47,68 @@ export interface RobloxPresence {
 export function describeError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
 
+  if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network/i.test(message)) {
+    return '로블록스 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+  }
   if (/InvalidCookie|401|Unauthorized|NotLoggedIn/i.test(message)) {
     return '로블록스 봇 계정 쿠키가 만료되었거나 권한이 없습니다. `.env` 의 `ROBLOX_COOKIE` 를 갱신해 주세요.';
-  }
-  if (/403|Forbidden|not authorized|Insufficient/i.test(message)) {
-    return '로블록스 쪽 권한이 부족합니다. 봇 계정의 그룹 권한(멤버 관리·직급)을 확인해 주세요.';
   }
   if (/429|TooManyRequests|rate limit/i.test(message)) {
     return '로블록스 요청 한도에 걸렸습니다. 잠시 후 다시 시도해 주세요.';
   }
+  if (/403|Forbidden|not authorized|Insufficient/i.test(message)) {
+    return '로블록스 쪽 권한이 부족합니다. 봇 계정의 그룹 권한(멤버 관리·직급)을 확인해 주세요.';
+  }
   if (/404|not found|does not exist/i.test(message)) {
     return '로블록스에서 대상을 찾지 못했습니다. 닉네임이나 ID 를 확인해 주세요.';
+  }
+  if (/^5\d\d\b|Internal Server Error|Service Unavailable|Bad Gateway/i.test(message)) {
+    return '로블록스 서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요.';
   }
 
   return message.slice(0, 300) || '알 수 없는 로블록스 오류입니다.';
 }
 
+/** 로블록스 ID 는 1 이상의 안전한 정수여야 합니다. */
+function assertUserId(userId: number): number {
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    throw new RobloxError('로블록스 ID 가 올바르지 않습니다.');
+  }
+  return userId;
+}
+
+/** 직급 번호는 0(Guest)~255 사이의 정수입니다. */
+function assertRank(rank: number): number {
+  if (!Number.isInteger(rank) || rank < 0 || rank > 255) {
+    throw new RobloxError('직급 번호는 0~255 사이의 정수여야 합니다.');
+  }
+  return rank;
+}
+
+/** 역할 ID 는 0(Guest 역할)부터 시작할 수 있습니다. */
+function assertRoleId(roleId: number): number {
+  if (!Number.isSafeInteger(roleId) || roleId < 0) {
+    throw new RobloxError('역할 ID 가 올바르지 않습니다.');
+  }
+  return roleId;
+}
+
 /** 닉네임 또는 숫자 ID 로 사용자를 찾습니다. */
 export async function resolveUser(input: string): Promise<RobloxUser> {
-  const trimmed = input.trim().replace(/^@/, '');
+  const trimmed = String(input ?? '').trim().replace(/^@/, '');
+
+  if (!trimmed) {
+    throw new RobloxError('로블록스 닉네임이나 ID 를 입력해 주세요.');
+  }
+  if (trimmed.length > 20 && !/^\d+$/.test(trimmed)) {
+    throw new RobloxError('로블록스 닉네임은 20자 이하여야 합니다.');
+  }
 
   let userId: number | null = null;
   if (/^\d+$/.test(trimmed)) {
-    userId = Number(trimmed);
+    const numeric = Number(trimmed);
+    // 0 이나 2^53 이상의 값은 실제 로블록스 ID 가 아닙니다.
+    if (Number.isSafeInteger(numeric) && numeric > 0) userId = numeric;
   } else {
     const resolved = await noblox.getIdFromUsername(trimmed);
     userId = resolved || null;
@@ -83,7 +122,7 @@ export async function resolveUser(input: string): Promise<RobloxUser> {
 }
 
 export async function getUser(userId: number): Promise<RobloxUser> {
-  const info = await noblox.getUserInfo(userId);
+  const info = await noblox.getUserInfo(assertUserId(userId));
   return {
     id: info.id,
     name: info.name,
@@ -95,11 +134,17 @@ export async function getUser(userId: number): Promise<RobloxUser> {
   };
 }
 
-/** 아바타 이미지 URL (없으면 null) */
+/** 아바타 이미지 URL (아직 생성 중이거나 없으면 null) */
 export async function getAvatarImage(userId: number): Promise<string | null> {
-  const result = await noblox.getPlayerThumbnail(userId, '420x420', 'png', false, 'body');
+  const result = await noblox.getPlayerThumbnail(assertUserId(userId), '420x420', 'png', false, 'body');
   const entry = Array.isArray(result) ? result[0] : result;
-  return entry?.imageUrl ?? null;
+  const url = entry?.imageUrl;
+
+  if (!url || entry?.state === 'Pending' || entry?.state === 'Blocked') {
+    return null;
+  }
+
+  return /^https?:\/\//i.test(url) ? url : null;
 }
 
 export interface WearingItem {
@@ -142,12 +187,14 @@ export async function getUserGroups(userId: number): Promise<UserGroup[]> {
 }
 
 export async function getBadges(userId: number, limit = 10): Promise<{ id: number; name: string }[]> {
-  const badges = await noblox.getPlayerBadges(userId, limit);
+  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 10));
+  const badges = await noblox.getPlayerBadges(assertUserId(userId), count);
   return (badges ?? []).map((badge) => ({ id: badge.id, name: badge.name }));
 }
 
 export async function getNameHistory(userId: number, limit = 10): Promise<string[]> {
-  const history = await noblox.getUsernameHistory(userId, limit as never);
+  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 10));
+  const history = await noblox.getUsernameHistory(assertUserId(userId), count as never);
   return (history ?? []).map((entry) => entry.name);
 }
 
@@ -215,36 +262,42 @@ export async function getGroupRoles(groupId: number): Promise<RobloxGroupRole[]>
 
 /** 이름 또는 번호로 직급을 찾습니다. */
 export function findRole(roles: RobloxGroupRole[], query: string): RobloxGroupRole | null {
-  const trimmed = query.trim();
-  const numeric = Number(trimmed);
+  if (!Array.isArray(roles)) return null;
 
-  if (Number.isInteger(numeric)) {
-    const byRank = roles.find((role) => role.rank === numeric);
-    if (byRank) return byRank;
+  const trimmed = String(query ?? '').trim();
+  if (!trimmed) return null;
+
+  // 숫자로만 이루어진 입력은 직급 번호로 먼저 찾습니다.
+  if (/^\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isInteger(numeric) && numeric >= 0 && numeric <= 255) {
+      const byRank = roles.find((role) => role.rank === numeric);
+      if (byRank) return byRank;
+    }
   }
 
   const lowered = trimmed.toLowerCase();
-  return roles.find((role) => role.name.toLowerCase() === lowered) ?? null;
+  return roles.find((role) => role.name.trim().toLowerCase() === lowered) ?? null;
 }
 
 export async function getRankInGroup(groupId: number, userId: number): Promise<number> {
-  return noblox.getRankInGroup(groupId, userId);
+  return noblox.getRankInGroup(assertUserId(groupId), assertUserId(userId));
 }
 
 export async function setRank(groupId: number, userId: number, rank: number): Promise<void> {
-  await noblox.setRank(groupId, userId, rank);
+  await noblox.setRank(assertUserId(groupId), assertUserId(userId), assertRank(rank));
 }
 
 export async function promote(groupId: number, userId: number): Promise<void> {
-  await noblox.promote(groupId, userId);
+  await noblox.promote(assertUserId(groupId), assertUserId(userId));
 }
 
 export async function demote(groupId: number, userId: number): Promise<void> {
-  await noblox.demote(groupId, userId);
+  await noblox.demote(assertUserId(groupId), assertUserId(userId));
 }
 
 export async function exile(groupId: number, userId: number): Promise<void> {
-  await noblox.exile(groupId, userId);
+  await noblox.exile(assertUserId(groupId), assertUserId(userId));
 }
 
 export interface JoinRequest {
@@ -253,7 +306,8 @@ export interface JoinRequest {
 }
 
 export async function getJoinRequests(groupId: number, limit = 20): Promise<JoinRequest[]> {
-  const page = await noblox.getJoinRequests(groupId, 'Asc', limit as never);
+  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
+  const page = await noblox.getJoinRequests(assertUserId(groupId), 'Asc', count as never);
   return (page.data ?? []).map((request) => ({
     userId: request.requester.userId,
     username: request.requester.username,
@@ -276,7 +330,8 @@ export interface AuditEntry {
 }
 
 export async function getAuditLogEntries(groupId: number, limit = 25): Promise<AuditEntry[]> {
-  const page = await noblox.getAuditLog(groupId, '', undefined, 'Desc', limit as never);
+  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 25));
+  const page = await noblox.getAuditLog(assertUserId(groupId), '', undefined, 'Desc', count as never);
   return (page.data ?? []).map((entry) => ({
     actionType: entry.actionType,
     actorName: entry.actor?.user?.username ?? '알 수 없음',
@@ -301,6 +356,9 @@ function stringifyDescription(description: unknown): string {
   }
 }
 
+/** 감사 로그 설명(객체)을 한 줄 문자열로 바꿉니다. (테스트·디버깅용 공개) */
+export { stringifyDescription };
+
 export interface RoleMember {
   userId: number;
   username: string;
@@ -318,7 +376,8 @@ export async function getRoleMembers(
   roleId: number,
   limit = 20,
 ): Promise<RoleMember[]> {
-  const players = await noblox.getPlayers(groupId, roleId, 'Asc', limit);
+  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
+  const players = await noblox.getPlayers(assertUserId(groupId), assertRoleId(roleId), 'Asc', count);
   return (players ?? []).map((player) => ({
     userId: player.userId,
     username: player.username,
