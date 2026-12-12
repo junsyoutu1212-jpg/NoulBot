@@ -4,9 +4,12 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlag
 
 import { COLORS, formatNumber } from '../../lib/constants';
 import { ensureGuild } from '../../lib/guards';
+import { consumeItem, itemCount } from '../../services/economy';
 import { logEvent } from '../../services/logger';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
+
+const BASE_REWARD = 30;
 
 interface Quiz {
   question: string;
@@ -34,13 +37,21 @@ const command: BotCommand = {
     await interaction.deferReply();
 
     const quiz = QUIZZES[randomInt(0, QUIZZES.length)];
-    if (!quiz) return;
+    if (!quiz) {
+      await interaction.editReply({
+        embeds: [new EmbedBuilder().setColor(COLORS.warning).setDescription('퀴즈를 불러오지 못했습니다.')],
+      });
+      return;
+    }
+
+    const hasTicket = itemCount(guildId, interaction.user.id, 'quiz_ticket') > 0;
+    const reward = hasTicket ? BASE_REWARD * 2 : BASE_REWARD;
 
     const embed = new EmbedBuilder()
       .setTitle('로블록스 퀴즈')
       .setColor(COLORS.fun)
       .setDescription(`**${quiz.question}**\n\n20초 안에 정답을 골라 주세요!`)
-      .setFooter({ text: '정답 시 30P 지급' });
+      .setFooter({ text: hasTicket ? `정답 시 ${reward}P (퀴즈 응모권 2배 적용)` : `정답 시 ${reward}P 지급` });
 
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
       quiz.options.map((option, index) =>
@@ -63,9 +74,12 @@ const command: BotCommand = {
 
       const picked = Number(button.customId.replace('quiz_', ''));
       const correct = picked === quiz.answer;
+      let usedTicket = false;
 
       if (correct) {
-        store.addPoints(guildId, interaction.user.id, 30);
+        // 응모권은 정답일 때만 소모합니다. (모르는 문제에 써 버리지 않게)
+        usedTicket = hasTicket && consumeItem(guildId, interaction.user.id, 'quiz_ticket');
+        store.addPoints(guildId, interaction.user.id, usedTicket ? BASE_REWARD * 2 : BASE_REWARD);
       }
 
       await button.update({
@@ -74,7 +88,7 @@ const command: BotCommand = {
             .setTitle(correct ? '정답입니다! 🎉' : '아쉽네요 😢')
             .setColor(correct ? COLORS.success : COLORS.danger)
             .setDescription(
-              `정답: **${quiz.options[quiz.answer]}**${correct ? '\n+30P 를 받았습니다.' : ''}`,
+              `정답: **${quiz.options[quiz.answer]}**${correct ? `\n+${usedTicket ? BASE_REWARD * 2 : BASE_REWARD}P 를 받았습니다.${usedTicket ? ' (응모권 사용)' : ''}` : ''}`,
             )
             .setFooter({ text: `현재 포인트: ${formatNumber(store.getWallet(guildId, interaction.user.id).points)}P` }),
         ],

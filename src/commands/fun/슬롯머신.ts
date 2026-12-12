@@ -21,6 +21,9 @@ function payoutRate(reels: string[]): number {
   return 0;
 }
 
+/** 같은 그림 3개/2개에 따른 배율 (테스트·표시용 공개) */
+export { payoutRate };
+
 const command: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('슬롯머신')
@@ -28,7 +31,6 @@ const command: BotCommand = {
     .addIntegerOption((option) =>
       option.setName('베팅').setDescription('걸 포인트').setRequired(true).setMinValue(1).setMaxValue(100000),
     ),
-
   async execute(interaction) {
     if (!(await ensureGuild(interaction))) return;
     const guildId = interaction.guildId;

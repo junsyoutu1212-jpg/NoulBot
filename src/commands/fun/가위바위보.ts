@@ -25,7 +25,7 @@ const command: BotCommand = {
         .addChoices({ name: '가위', value: '가위' }, { name: '바위', value: '바위' }, { name: '보', value: '보' }),
     )
     .addIntegerOption((option) =>
-      option.setName('베팅').setDescription('걸 포인트 (기본 0)').setMinValue(0).setRequired(false),
+      option.setName('베팅').setDescription('걸 포인트 (기본 0)').setMinValue(0).setMaxValue(100000).setRequired(false),
     ),
 
   async execute(interaction) {

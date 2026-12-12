@@ -20,7 +20,7 @@ const command: BotCommand = {
         .addChoices({ name: '앞면', value: '앞면' }, { name: '뒷면', value: '뒷면' }),
     )
     .addIntegerOption((option) =>
-      option.setName('베팅').setDescription('걸 포인트 (기본 0)').setMinValue(0).setRequired(false),
+      option.setName('베팅').setDescription('걸 포인트 (기본 0)').setMinValue(0).setMaxValue(100000).setRequired(false),
     ),
 
   async execute(interaction) {
@@ -60,7 +60,9 @@ const command: BotCommand = {
       .setFooter({
         text:
           bet > 0
-            ? `${won ? `+${formatNumber(reward)}P` : `-${formatNumber(bet)}P`} · 보유 ${formatNumber(wallet.points)}P`
+            ? choice
+              ? `${won ? `+${formatNumber(reward - bet)}P` : `-${formatNumber(bet)}P`} · 보유 ${formatNumber(wallet.points)}P`
+              : `베팅 반환 (${formatNumber(bet)}P) · 보유 ${formatNumber(wallet.points)}P`
             : `보유 ${formatNumber(wallet.points)}P`,
       });
 

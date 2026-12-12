@@ -28,7 +28,9 @@ const command: BotCommand = {
               .map((wallet, index) => {
                 const medal = ['🥇', '🥈', '🥉'][index] ?? `${index + 1}.`;
                 const title = wallet.equippedTitle ? ` 「${wallet.equippedTitle}」` : '';
-                return `${medal} <@${wallet.userId}>${title} — ${formatNumber(wallet.points)}P`;
+                // 명예의 휘장(상점 아이템)을 가진 멤버는 이름 옆에 표식을 붙입니다.
+                const badge = (wallet.inventory.name_badge ?? 0) > 0 ? ' 🎖️' : '';
+                return `${medal} <@${wallet.userId}>${title}${badge} — ${formatNumber(wallet.points)}P`;
               })
               .join('\n')
           : '아직 포인트를 모은 멤버가 없습니다. `/출석체크` 로 시작해 보세요!',

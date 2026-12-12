@@ -1,20 +1,26 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS } from '../../lib/constants';
+import { COLORS, currentYear, isValidMonthDay, todayKey } from '../../lib/constants';
 import { ensureGuild, ensureStaff, respondError } from '../../lib/guards';
 import { logEvent } from '../../services/logger';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
-function daysUntil(month: number, day: number): number {
-  const now = new Date();
-  let target = new Date(Date.UTC(now.getUTCFullYear(), month - 1, day));
-  if (target.getTime() < Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) {
-    target = new Date(Date.UTC(now.getUTCFullYear() + 1, month - 1, day));
+function daysUntil(month: number, day: number, now = new Date()): number {
+  const [year, currentMonth, currentDay] = todayKey(now).split('-').map(Number);
+  if (year === undefined || currentMonth === undefined || currentDay === undefined) return 0;
+
+  const todayUtc = Date.UTC(year, currentMonth - 1, currentDay);
+  let target = Date.UTC(year, month - 1, day);
+  if (target < todayUtc) {
+    target = Date.UTC(year + 1, month - 1, day);
   }
-  const diff = target.getTime() - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return Math.round(diff / 86_400_000);
+
+  return Math.round((target - todayUtc) / 86_400_000);
 }
+
+/** 기념일까지 남은 날짜 (테스트·표시용 공개) */
+export { daysUntil };
 
 const command: BotCommand = {
   data: new SlashCommandBuilder()
@@ -53,6 +59,11 @@ const command: BotCommand = {
       const day = interaction.options.getInteger('일', true);
       const year = interaction.options.getInteger('연도');
 
+      if (!isValidMonthDay(month, day)) {
+        await respondError(interaction, `${month}월에는 ${day}일이 없습니다. 날짜를 다시 확인해 주세요.`);
+        return;
+      }
+
       settings.anniversary = { month, day, ...(year ? { year } : {}) };
       store.save();
 
@@ -80,7 +91,7 @@ const command: BotCommand = {
 
     const { month, day, year } = settings.anniversary;
     const remaining = daysUntil(month, day);
-    const yearsPassed = year ? new Date().getUTCFullYear() - year : null;
+    const yearsPassed = year ? currentYear() - year : null;
 
     const embed = new EmbedBuilder()
       .setTitle('그룹 기념일')

@@ -78,6 +78,28 @@ const command: BotCommand = {
 
     const wallet = store.getWallet(guildId, interaction.user.id);
 
+    if (result.roleId) {
+      try {
+        const member = await interaction.guild?.members.fetch(interaction.user.id);
+        if (!member) throw new Error('멤버를 찾지 못했습니다.');
+        await member.roles.add(result.roleId, '상점 구매');
+      } catch (error) {
+        console.error('[상점] 역할 지급 실패:', error);
+        await interaction.editReply({
+          embeds: [
+            new EmbedBuilder()
+              .setTitle('구매 완료 (역할 지급 실패)')
+              .setColor(COLORS.warning)
+              .setDescription(
+                `${result.message}\n\n역할을 지급하지 못했습니다. 봇의 역할이 대상 역할보다 위에 있는지 확인해 주세요.`,
+              )
+              .setFooter({ text: `남은 포인트: ${formatNumber(wallet.points)}P` }),
+          ],
+        });
+        return;
+      }
+    }
+
     await interaction.editReply({
       embeds: [
         new EmbedBuilder()
