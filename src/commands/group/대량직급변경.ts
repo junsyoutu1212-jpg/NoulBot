@@ -3,7 +3,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { COLORS, truncate } from '../../lib/constants';
 import { ensureGuild, ensureStaff, respondError } from '../../lib/guards';
 import { logEvent } from '../../services/logger';
-import { findRole, getGroupRoles, resolveUser, setRank } from '../../services/roblox';
+import { describeError, findRole, getGroupRoles, resolveUser, setRank } from '../../services/roblox';
 import type { BotCommand } from '../../types/command';
 
 const command: BotCommand = {
@@ -61,7 +61,7 @@ const command: BotCommand = {
         success += 1;
         lines.push(`✅ ${user.name} → ${role.name} (${role.rank})`);
       } catch (error) {
-        lines.push(`❌ ${name}: ${error instanceof Error ? error.message.slice(0, 60) : '실패'}`);
+        lines.push(`❌ ${name}: ${describeError(error).slice(0, 80)}`);
       }
     }
 

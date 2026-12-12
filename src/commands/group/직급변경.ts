@@ -1,7 +1,7 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS } from '../../lib/constants';
-import { ensureGuild, ensureStaff, respondError, resolveRobloxTarget } from '../../lib/guards';
+import { ensureGuild, ensureStaff, respondError } from '../../lib/guards';
 import { logEvent } from '../../services/logger';
 import {
   describeError,
@@ -61,6 +61,12 @@ const command: BotCommand = {
           .map((item) => `\`${item.rank}\` ${item.name}`)
           .join(', ');
         await respondError(interaction, `그룹에서 \`${rankQuery}\` 직급을 찾지 못했습니다.\n사용 가능: ${rankList}`);
+        return;
+      }
+
+      // 소유자 직급(255)은 로블록스 API 로도 바꿀 수 없습니다.
+      if (role.rank >= 255) {
+        await respondError(interaction, `**${role.name}** 은(는) 그룹 소유자 직급이라 봇이 바꿀 수 없습니다.`);
         return;
       }
 

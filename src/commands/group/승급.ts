@@ -32,6 +32,18 @@ const command: BotCommand = {
       await promote(groupId, user.id);
       const after = await getRankInGroup(groupId, user.id);
 
+      // 이미 최고 직급이면 로블록스가 아무 것도 바꾸지 않습니다. 성공으로 표시하지 않습니다.
+      if (after <= before) {
+        await interaction.editReply({
+          embeds: [
+            new EmbedBuilder()
+              .setColor(COLORS.warning)
+              .setDescription(`**${user.name}** 님은 이미 승급할 수 있는 최고 직급(${before})입니다.`),
+          ],
+        });
+        return;
+      }
+
       await interaction.editReply({
         embeds: [
           new EmbedBuilder()

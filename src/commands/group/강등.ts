@@ -32,6 +32,18 @@ const command: BotCommand = {
       await demote(groupId, user.id);
       const after = await getRankInGroup(groupId, user.id);
 
+      // 더 내릴 직급이 없으면 로블록스가 아무 것도 바꾸지 않습니다.
+      if (after >= before) {
+        await interaction.editReply({
+          embeds: [
+            new EmbedBuilder()
+              .setColor(COLORS.warning)
+              .setDescription(`**${user.name}** 님은 이미 가장 낮은 직급(${before})이라 더 강등할 수 없습니다.`),
+          ],
+        });
+        return;
+      }
+
       await interaction.editReply({
         embeds: [
           new EmbedBuilder()
