@@ -79,19 +79,27 @@ client.once(Events.ClientReady, (readyClient) => {
 });
 
 client.on(Events.InteractionCreate, (interaction) => {
-  void handleInteraction(client, interaction);
+  void handleInteraction(client, interaction).catch((error) => {
+    console.error('[NoulBot] 상호작용 처리 실패:', error);
+  });
 });
 
 client.on(Events.MessageCreate, (message) => {
-  void handleMessage(client, message);
+  void handleMessage(client, message).catch((error) => {
+    console.error('[NoulBot] 메시지 처리 실패:', error);
+  });
 });
 
 client.on(Events.GuildMemberAdd, (member) => {
-  void handleGuildMemberAdd(client, member);
+  void handleGuildMemberAdd(client, member).catch((error) => {
+    console.error('[NoulBot] 입장 처리 실패:', error);
+  });
 });
 
 client.on(Events.GuildMemberUpdate, (oldMember, newMember) => {
-  void handleGuildMemberUpdate(client, oldMember as GuildMember, newMember);
+  void handleGuildMemberUpdate(client, oldMember as GuildMember, newMember).catch((error) => {
+    console.error('[NoulBot] 역할 변경 처리 실패:', error);
+  });
 });
 
 client.on(Events.Error, (error) => {
@@ -130,6 +138,19 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 
 process.on('unhandledRejection', (reason) => {
   console.error('[NoulBot] 처리되지 않은 Promise 거부:', reason);
+});
+
+// 예상하지 못한 예외로 프로세스가 죽기 전에 데이터를 잃지 않도록 저장하고 종료합니다.
+process.on('uncaughtException', (error) => {
+  console.error('[NoulBot] 처리되지 않은 예외:', error);
+  try {
+    stopMonitors();
+    saveNow();
+  } catch (flushError) {
+    console.error('[NoulBot] 종료 전 저장 실패:', flushError);
+  } finally {
+    process.exit(1);
+  }
 });
 
 void handleInteraction; // 이벤트 핸들러 참조 유지
