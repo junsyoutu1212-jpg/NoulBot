@@ -53,7 +53,7 @@ async function handleStart(interaction: ChatInputCommandInteraction, guildId: st
 }
 
 async function handleCheck(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
-  const outcome = await confirmCode(interaction.user.id);
+  const outcome = await confirmCode(interaction.user.id, guildId);
 
   if (!outcome.ok) {
     await respondError(interaction, outcome.message);

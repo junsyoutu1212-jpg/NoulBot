@@ -19,7 +19,7 @@ const command: BotCommand = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const outcome = await confirmCode(interaction.user.id);
+    const outcome = await confirmCode(interaction.user.id, guildId);
     if (!outcome.ok) {
       await respondError(interaction, outcome.message);
       return;

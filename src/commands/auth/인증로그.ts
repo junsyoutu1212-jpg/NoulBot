@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS, truncate } from '../../lib/constants';
+import { COLORS, discordTime, truncate } from '../../lib/constants';
 import { ensureGuild, ensureStaff } from '../../lib/guards';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
@@ -36,8 +36,7 @@ const command: BotCommand = {
     }
 
     const lines = logs.map((log) => {
-      const stamp = Math.floor(Date.parse(log.at) / 1000);
-      return `• <t:${stamp}:t> **${truncate(log.title, 60)}** — ${truncate(log.description, 120)}`;
+      return `• ${discordTime(log.at, 't')} **${truncate(log.title, 60)}** — ${truncate(log.description, 120)}`;
     });
 
     const embed = new EmbedBuilder()
