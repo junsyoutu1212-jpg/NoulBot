@@ -8,7 +8,7 @@ import type { BotCommand } from '../../types/command';
 const command: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('그룹자금')
-    .setDescription('그룹 자금(로벅스) 잔액을 확인합니다. (관리자)'),
+    .setDescription('그룹 자금(로벅스) 잔액을 확인합니다. (관리자 · Roblox Open Cloud 미지원 안내)'),
 
   async execute(interaction) {
     if (!(await ensureGuild(interaction))) return;
@@ -23,7 +23,7 @@ const command: BotCommand = {
         .setTitle('그룹 자금')
         .setColor(COLORS.economy)
         .setDescription(`현재 잔액: **${formatNumber(funds)} R$**`)
-        .setFooter({ text: '로블록스 봇 계정에 자금 조회 권한이 있어야 합니다.' });
+        .setFooter({ text: 'Open Cloud 에는 그룹 자금 API 가 없습니다. 그룹 페이지의 Payouts 화면에서 확인해 주세요.' });
 
       await interaction.editReply({ embeds: [embed] });
     } catch (error) {
