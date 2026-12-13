@@ -1,5 +1,11 @@
 import { ApplicationCommandOptionType, MessageFlags } from 'discord.js';
-import type { ChatInputCommandInteraction, Client, GuildMember, Interaction } from 'discord.js';
+import type {
+  ChatInputCommandInteraction,
+  Client,
+  CommandInteractionOption,
+  GuildMember,
+  Interaction,
+} from 'discord.js';
 
 import { COLORS } from '../lib/constants';
 import { isStaff } from '../lib/guards';
@@ -150,16 +156,23 @@ export async function handleInteraction(client: Client, interaction: Interaction
 function optionsSummary(interaction: ChatInputCommandInteraction): string {
   const parts: string[] = [];
 
-  for (const option of interaction.options.data) {
-    if (option.type === ApplicationCommandOptionType.Subcommand || option.type === ApplicationCommandOptionType.SubcommandGroup) {
-      parts.push(`[${option.name}]`);
-      continue;
+  const walk = (options: readonly CommandInteractionOption[]): void => {
+    for (const option of options) {
+      if (
+        option.type === ApplicationCommandOptionType.Subcommand ||
+        option.type === ApplicationCommandOptionType.SubcommandGroup
+      ) {
+        parts.push(`[${option.name}]`);
+        if (Array.isArray(option.options)) walk(option.options);
+        continue;
+      }
+
+      const value = (option as { value?: unknown }).value;
+      if (value === undefined) continue;
+      parts.push(`${option.name}: ${String(value)}`);
     }
+  };
 
-    const value = (option as { value?: unknown }).value;
-    if (value === undefined) continue;
-    parts.push(`${option.name}: ${String(value)}`);
-  }
-
+  walk(interaction.options.data);
   return parts.join(', ').slice(0, 300) || '-';
 }
