@@ -18,6 +18,14 @@ const command: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('직급변경')
     .setDescription('그룹 멤버의 로블록스 직급을 변경합니다. (관리자)')
+    // 디스코드 규칙: 필수 옵션(직급)이 선택 옵션보다 먼저 와야 등록됩니다.
+    .addStringOption((option) =>
+      option
+        .setName('직급')
+        .setDescription('직급 이름 또는 번호 (예: 관리자, 200)')
+        .setRequired(true)
+        .setMaxLength(50),
+    )
     .addUserOption((option) =>
       option.setName('대상').setDescription('디스코드 멤버 (인증된 사용자)').setRequired(false),
     )
@@ -27,13 +35,6 @@ const command: BotCommand = {
         .setDescription('로블록스 닉네임 (인증 안 된 유저도 가능)')
         .setRequired(false)
         .setMaxLength(20),
-    )
-    .addStringOption((option) =>
-      option
-        .setName('직급')
-        .setDescription('직급 이름 또는 번호 (예: 관리자, 200)')
-        .setRequired(true)
-        .setMaxLength(50),
     ),
 
   async execute(interaction) {
