@@ -199,6 +199,67 @@ describe('/직급변경', () => {
     assert.match(lastDescription(interaction), /연결되어 있지 않습니다/);
   });
 
+  test('로블닉으로 인증 안 된 유저의 직급을 바꾼다', async () => {
+    stubber.stub('getIdFromUsername', 2002);
+    stubber.stub('getUserInfo', (requested: number) =>
+      userInfo(requested, { name: 'NotVerified', displayName: 'NotVerified' }),
+    );
+    stubber.stub('getRoles', roleList());
+    stubber.stub('getRankInGroup', 1);
+    const calls = stubber.stub('setRank', null);
+
+    const interaction = staffInteraction({ values: { 로블닉: 'NotVerified', 직급: 'Manager' } });
+    await 직급변경.execute(interaction);
+
+    assert.deepEqual(calls[0], [1234567, 2002, 200]);
+    assert.match(lastDescription(interaction), /NotVerified/);
+    assert.match(lastFieldValues(interaction), /Manager \(200\)/);
+    assert.ok(store.getLogs(GUILD, 'group').some((log) => log.title.includes('직급 변경')));
+  });
+
+  test('로블닉에 없는 닉네임을 넣으면 안내', async () => {
+    stubber.stub('getIdFromUsername', 0);
+    const calls = stubber.stub('setRank', null);
+
+    const interaction = staffInteraction({ values: { 로블닉: 'Nobody', 직급: 'Manager' } });
+    await 직급변경.execute(interaction);
+
+    assert.equal(calls.length, 0);
+    assert.match(lastDescription(interaction), /찾지 못했습니다/);
+  });
+
+  test('로블닉 대상이 그룹에 없으면 안내하고 바꾸지 않는다', async () => {
+    stubber.stub('getIdFromUsername', 2002);
+    stubber.stub('getUserInfo', (requested: number) =>
+      userInfo(requested, { name: 'NotJoined', displayName: 'NotJoined' }),
+    );
+    stubber.stub('getRoles', roleList());
+    stubber.stub('getRankInGroup', 0);
+    const calls = stubber.stub('setRank', null);
+
+    const interaction = staffInteraction({ values: { 로블닉: 'NotJoined', 직급: 'Manager' } });
+    await 직급변경.execute(interaction);
+
+    assert.equal(calls.length, 0);
+    assert.match(lastDescription(interaction), /가입되어 있지 않습니다/);
+  });
+
+  test('대상과 로블닉이 모두 비어 있으면 안내', async () => {
+    const interaction = staffInteraction({ values: { 직급: 'Manager' } });
+    await 직급변경.execute(interaction);
+
+    assert.match(lastDescription(interaction), /하나를 입력해 주세요/);
+  });
+
+  test('대상과 로블닉을 함께 넣으면 하나만 쓰라고 안내', async () => {
+    const interaction = staffInteraction({
+      values: { 대상: { id: 'target-1' }, 로블닉: 'TestUser', 직급: 'Manager' },
+    });
+    await 직급변경.execute(interaction);
+
+    assert.match(lastDescription(interaction), /함께 쓸 수 없습니다/);
+  });
+
   test('관리자가 아니면 거부', async () => {
     const interaction = createInteraction({ values: { 대상: { id: 'target-1' }, 직급: 'Manager' } });
     await 직급변경.execute(interaction);
