@@ -9,10 +9,10 @@ import { collectCommands } from '../../src/lib/commandLoader';
 const COMMANDS_DIR = path.join(__dirname, '../../src/commands');
 const EXPECTED_COUNTS: Record<string, number> = {
   auth: 10,
-  security: 15,
-  group: 15,
-  user: 12,
-  fun: 17,
+  security: 21,
+  group: 23,
+  user: 18,
+  fun: 27,
 };
 
 const tmpDirs: string[] = [];
@@ -41,8 +41,8 @@ after(() => {
 describe('실제 명령어 폴더', () => {
   const loaded = collectCommands(COMMANDS_DIR);
 
-  test('69개 명령어를 모두 불러온다', () => {
-    assert.equal(loaded.length, 69);
+  test('99개 명령어를 모두 불러온다', () => {
+    assert.equal(loaded.length, 99);
   });
 
   test('분류별 개수가 맞고 폴더와 일치한다', () => {

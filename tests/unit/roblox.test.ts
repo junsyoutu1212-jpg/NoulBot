@@ -412,16 +412,79 @@ describe('친구·그룹·뱃지·기록', () => {
     assert.deepEqual(await roblox.getGroupRoles(10), [{ id: 1, name: 'Member', rank: 1, memberCount: 3 }]);
   });
 
-  test('직급별 멤버 조회 파라미터', async () => {
+  test('직급별 멤버 조회 — 중첩 응답을 읽고 파라미터를 지킨다', async () => {
     route('GET', /^\/v1\/groups\/10\/users/, () => ({
-      data: [{ userId: 1, username: 'A', displayName: 'A' }],
+      data: [
+        { user: { userId: 1, username: 'A', displayName: '에이' }, role: { id: 3, name: 'Manager', rank: 200 } },
+      ],
     }));
 
     assert.deepEqual(await roblox.getRoleMembers(10, 3, 20), [
-      { userId: 1, username: 'A', displayName: 'A' },
+      { userId: 1, username: 'A', displayName: '에이' },
     ]);
     assert.match(lastCall().url, /roleId=3/);
     assert.match(lastCall().url, /limit=25/);
+  });
+
+  test('직급별 멤버 — roleId 필터가 무시되면 Open Cloud 필터를 쓴다', async () => {
+    // 실제 API 처럼 roleId 를 무시하고 다른 역할의 멤버를 돌려주는 경우
+    route('GET', /^\/v1\/groups\/10\/users/, () => ({
+      data: [
+        { user: { userId: 9, username: 'Wrong' }, role: { id: 1, name: 'Member', rank: 1 } },
+      ],
+      nextPageCursor: null,
+    }));
+    route('GET', /^\/cloud\/v2\/groups\/10\/memberships$/, () => ({
+      groupMemberships: [
+        { path: 'groups/10/memberships/5', user: 'users/5', role: 'groups/10/roles/3', state: 'MEMBER' },
+      ],
+    }));
+    route('POST', /^\/v1\/users$/, () => ({
+      data: [{ id: 5, name: 'Boss', displayName: '보스' }],
+    }));
+
+    const members = await roblox.getRoleMembers(10, 3, 20);
+    assert.deepEqual(members, [{ userId: 5, username: 'Boss', displayName: '보스' }]);
+  });
+
+  test('직급별 멤버 — Open Cloud 도 안 되면 커서로 넘기며 직접 거른다', async () => {
+    let page = 0;
+    route('GET', /^\/v1\/groups\/10\/users/, () => {
+      page += 1;
+      if (page === 1) {
+        return {
+          data: [
+            { user: { userId: 1, username: 'A' }, role: { id: 1, name: 'Member', rank: 1 } },
+            { user: { userId: 0, username: '' }, role: { id: 3, name: 'Manager', rank: 200 } },
+          ],
+          nextPageCursor: 'next-page',
+        };
+      }
+      return {
+        data: [{ user: { userId: 2, username: 'B' }, role: { id: 3, name: 'Manager', rank: 200 } }],
+        nextPageCursor: null,
+      };
+    });
+    route('GET', /^\/cloud\/v2\/groups\/10\/memberships$/, () => {
+      throw new Error('cloud unavailable');
+    });
+
+    const members = await roblox.getRoleMembers(10, 3, 20);
+    assert.deepEqual(members, [{ userId: 2, username: 'B', displayName: 'B' }]);
+  });
+
+  test('findRole 은 같은 번호의 구분선 역할을 건너뛴다', () => {
+    const roles = [
+      { id: 1, name: '-----------------[수뇌부]---------------------', rank: 162, memberCount: 0 },
+      { id: 2, name: '콘텐츠 크리에이터', rank: 162, memberCount: 14 },
+      { id: 3, name: '관리자', rank: 110, memberCount: 57 },
+    ];
+
+    assert.equal(roblox.findRole(roles, '162')?.id, 2);
+    assert.equal(roblox.findRole(roles, '관리자')?.id, 3);
+    assert.equal(roblox.findRole(roles, '없는직급'), null);
+    assert.equal(roblox.isDividerRole('-----------------[수뇌부]---------------------'), true);
+    assert.equal(roblox.isDividerRole('관리자'), false);
   });
 
   test('그룹 검색 결과를 요청한 개수만큼 자른다', async () => {
