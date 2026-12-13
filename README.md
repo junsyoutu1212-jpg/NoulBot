@@ -132,7 +132,7 @@ NoulBot
 ├── .env.example
 ├── package.json
 ├── tsconfig.json            # strict, src → dist (tests 는 빌드 제외)
-├── ROADMAP.md               # 70개 기능 로드맵
+├── ROADMAP.md               # 100개 기능 로드맵
 ├── data/                    # 실행 중 자동 생성 (noulbot.json)
 ├── tests                    # node:test 자동 테스트 (611개)
 │   ├── helpers/             # 가짜 디스코드 상호작용·가짜 로블록스 HTTP
