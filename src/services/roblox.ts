@@ -1,7 +1,13 @@
-import noblox from 'noblox.js';
-
 /**
- * noblox.js 래퍼 + 로블록스 공개 API 도우미
+ * 로블록스 연동 계층 (Roblox Open Cloud API + 공개 Web API)
+ *
+ * - 공개 정보(사용자·그룹·아바타·썸네일·소속 그룹·역할·멤버·프레즌스·게임 등)는
+ *   쿠키 없이 Roblox 공개 Web API 를 `fetch` 로 호출합니다.
+ * - 그룹 관리(직급 변경·가입 요청·그룹 정보 확인)와 감사 로그는
+ *   `ROBLOX_API_KEY` 를 `x-api-key` 헤더로 보내는 Roblox Open Cloud API 를 씁니다.
+ * - Open Cloud 가 공식 지원하지 않는 기능(그룹 추방, 그룹 자금 조회)은
+ *   거짓 성공을 만들지 않고 `RobloxError` 로 분명히 알립니다.
+ *
  * 명령어 파일은 되도록 이 모듈만 사용해서 로블록스에 접근합니다.
  */
 
@@ -11,6 +17,31 @@ export class RobloxError extends Error {
     this.name = 'RobloxError';
   }
 }
+
+/** Open Cloud 가 공식 지원하지 않는 기능을 요청했을 때 던집니다. */
+export class RobloxUnsupportedError extends RobloxError {
+  constructor(feature: string, hint: string) {
+    super(`Roblox Open Cloud API에서는 ${feature} 기능을 공식 지원하지 않습니다. ${hint}`);
+    this.name = 'RobloxUnsupportedError';
+  }
+}
+
+const USERS = 'https://users.roblox.com';
+const GROUPS = 'https://groups.roblox.com';
+const THUMBNAILS = 'https://thumbnails.roblox.com';
+const AVATAR = 'https://avatar.roblox.com';
+const FRIENDS = 'https://friends.roblox.com';
+const BADGES = 'https://badges.roblox.com';
+const INVENTORY = 'https://inventory.roblox.com';
+const PRESENCE = 'https://presence.roblox.com';
+const GAMES = 'https://games.roblox.com';
+const APIS = 'https://apis.roblox.com';
+
+const CLOUD = `${APIS}/cloud/v2`;
+const LEGACY_GROUPS = `${APIS}/legacy-groups/v1`;
+
+/** 로블록스 공개 Web API 가 허용하는 페이지 크기 */
+const PAGE_SIZES = [10, 25, 50, 100];
 
 export interface RobloxUser {
   id: number;
@@ -47,17 +78,23 @@ export interface RobloxPresence {
 export function describeError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
 
-  if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network/i.test(message)) {
+  if (/^Roblox Open Cloud API에서는/.test(message)) {
+    return message.slice(0, 300);
+  }
+  if (/ROBLOX_API_KEY/.test(message)) {
+    return message.slice(0, 300);
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network|fetch failed/i.test(message)) {
     return '로블록스 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.';
   }
-  if (/InvalidCookie|401|Unauthorized|NotLoggedIn/i.test(message)) {
-    return '로블록스 봇 계정 쿠키가 만료되었거나 권한이 없습니다. `.env` 의 `ROBLOX_COOKIE` 를 갱신해 주세요.';
+  if (/401|Unauthorized|Invalid authentication/i.test(message)) {
+    return '로블록스가 로그인 없는 요청을 거부했습니다(401). 공개 API 인증 정책이 바뀌었을 수 있어요.';
+  }
+  if (/403|Forbidden|not authorized|Insufficient|Token Validation/i.test(message)) {
+    return '로블록스 쪽 권한이 부족합니다. API 키의 권한 스코프(group:read·group:write·legacy-group:manage)와 그룹 내 직급을 확인해 주세요.';
   }
   if (/429|TooManyRequests|rate limit/i.test(message)) {
     return '로블록스 요청 한도에 걸렸습니다. 잠시 후 다시 시도해 주세요.';
-  }
-  if (/403|Forbidden|not authorized|Insufficient/i.test(message)) {
-    return '로블록스 쪽 권한이 부족합니다. 봇 계정의 그룹 권한(멤버 관리·직급)을 확인해 주세요.';
   }
   if (/404|not found|does not exist/i.test(message)) {
     return '로블록스에서 대상을 찾지 못했습니다. 닉네임이나 ID 를 확인해 주세요.';
@@ -69,12 +106,106 @@ export function describeError(error: unknown): string {
   return message.slice(0, 300) || '알 수 없는 로블록스 오류입니다.';
 }
 
+/* ------------------------------------------------------------------ 요청 */
+
+interface RequestOptions {
+  method?: string;
+  body?: unknown;
+  /** `x-api-key` 헤더로 ROBLOX_API_KEY 를 보냅니다. */
+  apiKey?: boolean;
+  timeoutMs?: number;
+}
+
+function getApiKey(): string {
+  const key = process.env.ROBLOX_API_KEY?.trim();
+  if (!key) {
+    throw new RobloxError(
+      'ROBLOX_API_KEY 가 설정되지 않았습니다. `.env` 에 Roblox Open Cloud API 키를 넣어 주세요. (.env.example 참고)',
+    );
+  }
+  return key;
+}
+
+function errorMessage(status: number, payload: unknown): string {
+  const data = payload as
+    | { errors?: { message?: string; code?: number }[]; message?: string; error?: string }
+    | null;
+
+  const detail =
+    data?.errors?.[0]?.message ||
+    data?.message ||
+    data?.error ||
+    (typeof payload === 'string' ? payload : '');
+
+  return `${status}${detail ? ` ${detail}` : ''}`.trim();
+}
+
+async function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, apiKey = false, timeoutMs = 10_000 } = options;
+
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (apiKey) headers['x-api-key'] = getApiKey();
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw new RobloxError(
+      `로블록스 서버에 연결하지 못했습니다. (${(error as Error)?.message ?? 'network'})`,
+      error,
+    );
+  }
+
+  const text = await response.text().catch(() => '');
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = text;
+    }
+  }
+
+  if (!response.ok) {
+    throw new RobloxError(errorMessage(response.status, payload), payload);
+  }
+
+  return (payload ?? {}) as T;
+}
+
+/** 공개 API 페이지 크기를 허용값(10/25/50/100)으로 맞춥니다. */
+function pageSize(limit: number, fallback = 10): number {
+  const wanted = Number.isFinite(limit) ? Math.trunc(limit) : fallback;
+  const found = PAGE_SIZES.find((size) => size >= wanted);
+  return found ?? 100;
+}
+
+/** 페이지 응답에서 `data` 배열만 꺼냅니다. (커서는 쓰지 않습니다) */
+function arrayData<T>(payload: { data?: T[] } | null | undefined): T[] {
+  return Array.isArray(payload?.data) ? payload!.data : [];
+}
+
+/* ------------------------------------------------------------- 공통 검사 */
+
 /** 로블록스 ID 는 1 이상의 안전한 정수여야 합니다. */
 function assertUserId(userId: number): number {
   if (!Number.isSafeInteger(userId) || userId <= 0) {
     throw new RobloxError('로블록스 ID 가 올바르지 않습니다.');
   }
   return userId;
+}
+
+function assertGroupId(groupId: number): number {
+  if (!Number.isSafeInteger(groupId) || groupId <= 0) {
+    throw new RobloxError('그룹 ID 가 올바르지 않습니다.');
+  }
+  return groupId;
 }
 
 /** 직급 번호는 0(Guest)~255 사이의 정수입니다. */
@@ -91,6 +222,71 @@ function assertRoleId(roleId: number): number {
     throw new RobloxError('역할 ID 가 올바르지 않습니다.');
   }
   return roleId;
+}
+
+/* ------------------------------------------------------------ 사용자 조회 */
+
+interface RawUser {
+  id?: number;
+  name?: string;
+  displayName?: string;
+  description?: string;
+  about?: string;
+  created?: string;
+  isBanned?: boolean;
+  hasVerifiedBadge?: boolean;
+}
+
+function toUser(raw: RawUser, fallbackId = 0): RobloxUser {
+  const id = Number(raw.id ?? fallbackId);
+  return {
+    id,
+    name: String(raw.name ?? ''),
+    displayName: String(raw.displayName ?? raw.name ?? ''),
+    description: typeof raw.description === 'string' ? raw.description : '',
+    created: raw.created ? new Date(raw.created) : undefined,
+    isBanned: Boolean(raw.isBanned),
+    hasVerifiedBadge: Boolean(raw.hasVerifiedBadge),
+  };
+}
+
+/** 오류를 무시하고 Open Cloud 에서 소개(About)를 읽습니다. (없으면 빈 문자열) */
+async function readAbout(userId: number): Promise<string> {
+  try {
+    const result = await requestJson<RawUser>(`${CLOUD}/users/${userId}`, { apiKey: true });
+    return typeof result.about === 'string' ? result.about : '';
+  } catch {
+    return '';
+  }
+}
+
+export interface ProfileAbout {
+  /** 소개글을 읽을 권한이 있었는지 */
+  available: boolean;
+  about: string;
+}
+
+/**
+ * 프로필 소개(About)를 읽습니다.
+ *
+ * Roblox 는 2026-08 부터 공개 API 의 `description` 을 비워 보내므로,
+ * Open Cloud `GET /cloud/v2/users/{id}` 의 `about` 필드를 사용합니다.
+ * (API 키에 `user.advanced:read` 스코프 필요, 사용자의 소개 공개 범위에 따름)
+ */
+export async function getProfileAbout(userId: number): Promise<ProfileAbout> {
+  const uid = assertUserId(userId);
+
+  try {
+    const result = await requestJson<RawUser>(`${CLOUD}/users/${uid}`, { apiKey: true });
+    return { available: true, about: typeof result.about === 'string' ? result.about : '' };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // 키 권한/공개 범위 문제로 읽지 못한 경우 — 호출한 쪽이 안내할 수 있게 알립니다.
+    if (/401|403|Unauthorized|Forbidden|scope|ROBLOX_API_KEY/i.test(message)) {
+      return { available: false, about: '' };
+    }
+    throw error;
+  }
 }
 
 /** 닉네임 또는 숫자 ID 로 사용자를 찾습니다. */
@@ -110,8 +306,12 @@ export async function resolveUser(input: string): Promise<RobloxUser> {
     // 0 이나 2^53 이상의 값은 실제 로블록스 ID 가 아닙니다.
     if (Number.isSafeInteger(numeric) && numeric > 0) userId = numeric;
   } else {
-    const resolved = await noblox.getIdFromUsername(trimmed);
-    userId = resolved || null;
+    const result = await requestJson<{ data?: RawUser[] }>(`${USERS}/v1/usernames/users`, {
+      method: 'POST',
+      body: { usernames: [trimmed], excludeBannedUsers: false },
+    });
+    const found = arrayData(result)[0];
+    userId = found?.id && Number.isSafeInteger(found.id) && found.id > 0 ? Number(found.id) : null;
   }
 
   if (!userId) {
@@ -122,28 +322,48 @@ export async function resolveUser(input: string): Promise<RobloxUser> {
 }
 
 export async function getUser(userId: number): Promise<RobloxUser> {
-  const info = await noblox.getUserInfo(assertUserId(userId));
-  return {
-    id: info.id,
-    name: info.name,
-    displayName: info.displayName,
-    description: info.description ?? '',
-    created: info.created,
-    isBanned: info.isBanned,
-    hasVerifiedBadge: info.hasVerifiedBadge,
-  };
-}
+  const uid = assertUserId(userId);
+  const raw = await requestJson<RawUser>(`${USERS}/v1/users/${uid}`);
+  const user = toUser(raw, uid);
 
-/** 아바타 이미지 URL (아직 생성 중이거나 없으면 null) */
-export async function getAvatarImage(userId: number): Promise<string | null> {
-  const result = await noblox.getPlayerThumbnail(assertUserId(userId), '420x420', 'png', false, 'body');
-  const entry = Array.isArray(result) ? result[0] : result;
-  const url = entry?.imageUrl;
-
-  if (!url || entry?.state === 'Pending' || entry?.state === 'Blocked') {
-    return null;
+  // 공개 API 는 2026-08 부터 소개글을 비워 보냅니다. Open Cloud 로 한 번 더 시도합니다.
+  if (!user.description) {
+    user.description = await readAbout(uid);
   }
 
+  return user;
+}
+
+/** 여러 사용자의 닉네임을 한 번에 읽습니다. (실패하면 빈 Map) */
+export async function getUsersByIds(userIds: number[]): Promise<Map<number, RobloxUser>> {
+  const ids = Array.from(new Set(userIds.filter((id) => Number.isSafeInteger(id) && id > 0))).slice(0, 100);
+  const result = new Map<number, RobloxUser>();
+  if (!ids.length) return result;
+
+  try {
+    const payload = await requestJson<{ data?: RawUser[] }>(`${USERS}/v1/users`, {
+      method: 'POST',
+      body: { userIds: ids, excludeBannedUsers: false },
+    });
+    for (const raw of arrayData(payload)) {
+      const user = toUser(raw);
+      if (user.id) result.set(user.id, user);
+    }
+  } catch {
+    // 이름을 못 읽어도 ID 는 남겨 두도록 호출한 쪽에서 처리합니다.
+  }
+
+  return result;
+}
+
+export async function getAvatarImage(userId: number): Promise<string | null> {
+  const payload = await requestJson<{
+    data?: { targetId?: number; imageUrl?: string; state?: string }[];
+  }>(`${THUMBNAILS}/v1/users/avatar?userIds=${assertUserId(userId)}&size=420x420&format=Png&isCircular=false`);
+
+  const entry = arrayData(payload)[0];
+  const url = entry?.imageUrl;
+  if (!url || entry?.state === 'Pending' || entry?.state === 'Blocked') return null;
   return /^https?:\/\//i.test(url) ? url : null;
 }
 
@@ -153,18 +373,54 @@ export interface WearingItem {
   type: string;
 }
 
+interface RawAvatarAsset {
+  id?: number;
+  name?: string;
+  assetType?: { name?: string };
+}
+
 export async function getWearingItems(userId: number): Promise<WearingItem[]> {
-  const avatar = await noblox.getAvatar(userId);
+  const avatar = await requestJson<{ assets?: RawAvatarAsset[] }>(
+    `${AVATAR}/v1/users/${assertUserId(userId)}/avatar`,
+  );
+
   return (avatar.assets ?? []).map((asset) => ({
-    id: asset.id,
-    name: asset.name,
+    id: Number(asset.id ?? 0),
+    name: String(asset.name ?? '이름 없음'),
     type: asset.assetType?.name ?? '기타',
   }));
 }
 
 export async function getFriends(userId: number): Promise<{ id: number; name: string }[]> {
-  const friends = await noblox.getFriends(userId);
-  return (friends.data ?? []).map((friend) => ({ id: friend.id, name: friend.name }));
+  const uid = assertUserId(userId);
+
+  let payload: { data?: { id?: number; name?: string }[] };
+  try {
+    payload = await requestJson(`${FRIENDS}/v1/users/${uid}/friends?limit=100&sortOrder=Asc`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/401|403|Unauthorized|Forbidden/.test(message)) {
+      throw new RobloxError(
+        '로블록스가 로그인 없는 친구 목록 조회를 막았습니다. (공개 API 인증 정책) 친구 목록은 Roblox 웹에서 확인해 주세요.',
+      );
+    }
+    throw error;
+  }
+
+  const friends = arrayData(payload).map((entry) => ({
+    id: Number(entry.id ?? 0),
+    name: String(entry.name ?? ''),
+  }));
+
+  // 친구 API 가 이름을 비워 보내는 경우가 있어 ID 로 한 번 더 채웁니다.
+  if (friends.some((friend) => !friend.name)) {
+    const names = await getUsersByIds(friends.map((friend) => friend.id));
+    for (const friend of friends) {
+      if (!friend.name) friend.name = names.get(friend.id)?.name ?? '';
+    }
+  }
+
+  return friends.filter((friend) => friend.id > 0);
 }
 
 export interface UserGroup {
@@ -175,27 +431,55 @@ export interface UserGroup {
   memberCount: number;
 }
 
+interface RawUserGroup {
+  group?: { id?: number; name?: string; memberCount?: number };
+  role?: { name?: string; rank?: number };
+}
+
 export async function getUserGroups(userId: number): Promise<UserGroup[]> {
-  const groups = await noblox.getGroups(userId);
-  return (groups ?? []).map((group) => ({
-    id: group.Id,
-    name: group.Name,
-    role: group.Role,
-    rank: group.Rank,
-    memberCount: group.MemberCount,
+  const payload = await requestJson<{ data?: RawUserGroup[] }>(
+    `${GROUPS}/v1/users/${assertUserId(userId)}/groups/roles`,
+  );
+
+  return arrayData(payload).map((entry) => ({
+    id: Number(entry.group?.id ?? 0),
+    name: String(entry.group?.name ?? ''),
+    role: String(entry.role?.name ?? 'Guest'),
+    rank: Number(entry.role?.rank ?? 0),
+    memberCount: Number(entry.group?.memberCount ?? 0),
   }));
 }
 
 export async function getBadges(userId: number, limit = 10): Promise<{ id: number; name: string }[]> {
-  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 10));
-  const badges = await noblox.getPlayerBadges(assertUserId(userId), count);
-  return (badges ?? []).map((badge) => ({ id: badge.id, name: badge.name }));
+  const uid = assertUserId(userId);
+
+  try {
+    const payload = await requestJson<{ data?: { id?: number; name?: string }[] }>(
+      `${BADGES}/v1/users/${uid}/badges?limit=${pageSize(limit)}&sortOrder=Asc`,
+    );
+    return arrayData(payload).map((badge) => ({
+      id: Number(badge.id ?? 0),
+      name: String(badge.name ?? ''),
+    }));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/401|403|Unauthorized|Forbidden|Invalid authentication/.test(message)) {
+      throw new RobloxError(
+        '로블록스가 로그인 없는 뱃지 조회를 막았습니다. (공개 API 인증 정책) 뱃지는 Roblox 웹에서 확인해 주세요.',
+      );
+    }
+    throw error;
+  }
 }
 
 export async function getNameHistory(userId: number, limit = 10): Promise<string[]> {
-  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 10));
-  const history = await noblox.getUsernameHistory(assertUserId(userId), count as never);
-  return (history ?? []).map((entry) => entry.name);
+  const payload = await requestJson<{ data?: { name?: string }[] }>(
+    `${USERS}/v1/users/${assertUserId(userId)}/username-history?limit=${pageSize(limit)}&sortOrder=Asc`,
+  );
+
+  return arrayData(payload)
+    .map((entry) => String(entry.name ?? ''))
+    .filter(Boolean);
 }
 
 export interface InventorySummary {
@@ -204,17 +488,42 @@ export interface InventorySummary {
   items: { id: number; name: string; type: string }[];
 }
 
+/** 모자(8)·얼굴(18)·기어(19) 인벤토리를 합쳐 요약합니다. */
+const INVENTORY_ASSET_TYPES = [8, 18, 19];
+
+interface RawInventoryItem {
+  assetId?: number;
+  assetName?: string;
+}
+
 export async function getInventorySummary(userId: number): Promise<InventorySummary> {
+  const uid = assertUserId(userId);
+  const seen = new Set<number>();
+  const items: { id: number; name: string; type: string }[] = [];
+
   try {
-    const items = await noblox.getInventory(userId, ['Hat', 'Face', 'Gear'], 'Asc', 15);
-    return {
-      visible: true,
-      count: items.length,
-      items: items.map((item) => ({ id: item.assetId, name: item.name, type: 'asset' })),
-    };
-  } catch {
-    return { visible: false, count: 0, items: [] };
+    for (const typeId of INVENTORY_ASSET_TYPES) {
+      const payload = await requestJson<{ data?: RawInventoryItem[] }>(
+        `${INVENTORY}/v2/users/${uid}/inventory/${typeId}?limit=10&sortOrder=Asc`,
+      );
+
+      for (const item of arrayData(payload)) {
+        const id = Number(item.assetId ?? 0);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        items.push({ id, name: String(item.assetName ?? '이름 없음'), type: 'asset' });
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // 비공개 인벤토리이거나 로그인 없이 볼 수 없는 경우 — 명령어가 안내 문구를 보여 줍니다.
+    if (/401|403|Unauthorized|Forbidden/.test(message)) {
+      return { visible: false, count: 0, items: [] };
+    }
+    throw error;
   }
+
+  return { visible: true, count: items.length, items: items.slice(0, 15) };
 }
 
 const PRESENCE_LABELS: Record<number, string> = {
@@ -225,8 +534,11 @@ const PRESENCE_LABELS: Record<number, string> = {
 };
 
 export async function getPresence(userId: number): Promise<RobloxPresence> {
-  const result = await noblox.getPresences([userId]);
-  const presence = result.userPresences?.[0];
+  const payload = await requestJson<{
+    userPresences?: { userPresenceType?: number; lastOnline?: string; lastLocation?: string }[];
+  }>(`${PRESENCE}/v1/presence/users`, { method: 'POST', body: { userIds: [assertUserId(userId)] } });
+
+  const presence = payload.userPresences?.[0];
   if (!presence) return { label: '알 수 없음' };
 
   const type = Number(presence.userPresenceType ?? 0);
@@ -237,26 +549,69 @@ export async function getPresence(userId: number): Promise<RobloxPresence> {
   };
 }
 
-/* ------------------------------------------------------------------- 그룹 */
+/* -------------------------------------------------------------------- 그룹 */
 
 export async function getGroupInfo(groupId: number): Promise<RobloxGroupInfo> {
-  const group = await noblox.getGroup(groupId);
+  const group = await requestJson<{
+    id?: number;
+    name?: string;
+    description?: string;
+    memberCount?: number;
+    owner?: { username?: string } | null;
+  }>(`${GROUPS}/v1/groups/${assertGroupId(groupId)}`);
+
   return {
-    id: group.id,
-    name: group.name,
-    description: group.description ?? '',
-    memberCount: group.memberCount,
+    id: Number(group.id ?? groupId),
+    name: String(group.name ?? ''),
+    description: String(group.description ?? ''),
+    memberCount: Number(group.memberCount ?? 0),
     ownerName: group.owner?.username ?? '알 수 없음',
   };
 }
 
+/** Open Cloud 접근(API 키 + 그룹)이 되는지 확인합니다. 시작 점검에 씁니다. */
+export async function checkGroupAccess(groupId: number): Promise<{ id: number; name: string; memberCount: number }> {
+  const group = await requestJson<{ id?: string; displayName?: string; memberCount?: number }>(
+    `${CLOUD}/groups/${assertGroupId(groupId)}`,
+    { apiKey: true },
+  );
+
+  return {
+    id: Number(group.id ?? groupId),
+    name: String(group.displayName ?? ''),
+    memberCount: Number(group.memberCount ?? 0),
+  };
+}
+
 export async function getGroupRoles(groupId: number): Promise<RobloxGroupRole[]> {
-  const roles = await noblox.getRoles(groupId);
-  return (roles ?? []).map((role) => ({
-    id: role.id,
-    name: role.name,
-    rank: role.rank,
-    memberCount: role.memberCount,
+  const payload = await requestJson<{
+    roles?: { id?: number; name?: string; rank?: number; memberCount?: number }[];
+  }>(`${GROUPS}/v1/groups/${assertGroupId(groupId)}/roles`);
+
+  return (payload.roles ?? []).map((role) => ({
+    id: Number(role.id ?? 0),
+    name: String(role.name ?? ''),
+    rank: Number(role.rank ?? 0),
+    memberCount: Number(role.memberCount ?? 0),
+  }));
+}
+
+/** Open Cloud 의 역할 목록 (직급 변경에 쓰는 역할 ID 포함) */
+interface CloudRole {
+  id: string;
+  name: string;
+  rank: number;
+}
+
+async function listCloudRoles(groupId: number): Promise<CloudRole[]> {
+  const payload = await requestJson<{
+    groupRoles?: { id?: string; displayName?: string; rank?: number }[];
+  }>(`${CLOUD}/groups/${assertGroupId(groupId)}/roles?maxPageSize=100`, { apiKey: true });
+
+  return (payload.groupRoles ?? []).map((role) => ({
+    id: String(role.id ?? ''),
+    name: String(role.displayName ?? ''),
+    rank: Number(role.rank ?? 0),
   }));
 }
 
@@ -280,24 +635,110 @@ export function findRole(roles: RobloxGroupRole[], query: string): RobloxGroupRo
   return roles.find((role) => role.name.trim().toLowerCase() === lowered) ?? null;
 }
 
-export async function getRankInGroup(groupId: number, userId: number): Promise<number> {
-  return noblox.getRankInGroup(assertUserId(groupId), assertUserId(userId));
+/** 그룹에서의 소속 정보 (미가입이면 null) */
+async function findUserGroup(groupId: number, userId: number): Promise<UserGroup | null> {
+  const groups = await getUserGroups(assertUserId(userId));
+  return groups.find((group) => group.id === assertGroupId(groupId)) ?? null;
 }
 
+export async function getRankInGroup(groupId: number, userId: number): Promise<number> {
+  const membership = await findUserGroup(groupId, userId);
+  return membership?.rank ?? 0;
+}
+
+/** 그룹에서의 직급 이름 (미가입이면 "Guest") */
+export async function getRankName(groupId: number, userId: number): Promise<string> {
+  const membership = await findUserGroup(groupId, userId);
+  return membership?.role ?? 'Guest';
+}
+
+/**
+ * 직급을 바꿉니다. (Roblox Open Cloud `PATCH /cloud/v2/groups/{id}/memberships/{userId}`)
+ *
+ * Open Cloud 는 역할을 리소스 경로(`groups/{id}/roles/{roleId}`)로 받으므로,
+ * 직급 번호에 맞는 역할 ID 를 Open Cloud 역할 목록에서 먼저 찾습니다.
+ */
 export async function setRank(groupId: number, userId: number, rank: number): Promise<void> {
-  await noblox.setRank(assertUserId(groupId), assertUserId(userId), assertRank(rank));
+  const gid = assertGroupId(groupId);
+  const uid = assertUserId(userId);
+  const targetRank = assertRank(rank);
+
+  if (targetRank === 0) {
+    throw new RobloxError(
+      '직급 0(Guest)으로는 바꿀 수 없습니다. 그룹에서 내보내기는 Roblox Open Cloud API에서 지원하지 않습니다.',
+    );
+  }
+
+  const roles = await listCloudRoles(gid);
+  const role = roles.find((item) => item.rank === targetRank);
+  if (!role?.id) {
+    throw new RobloxError(`직급 번호 ${targetRank} 에 해당하는 역할을 그룹에서 찾지 못했습니다. /직급목록 으로 확인해 주세요.`);
+  }
+
+  await requestJson(`${CLOUD}/groups/${gid}/memberships/${uid}`, {
+    method: 'PATCH',
+    apiKey: true,
+    body: { role: `groups/${gid}/roles/${role.id}` },
+  });
 }
 
 export async function promote(groupId: number, userId: number): Promise<void> {
-  await noblox.promote(assertUserId(groupId), assertUserId(userId));
+  const gid = assertGroupId(groupId);
+  const uid = assertUserId(userId);
+
+  const current = await getRankInGroup(gid, uid);
+  if (current <= 0) {
+    throw new RobloxError('그룹에 가입하지 않은 사용자입니다. 그룹 가입 후 다시 시도해 주세요.');
+  }
+
+  const roles = await getGroupRoles(gid);
+  const next = roles
+    .filter((role) => role.rank > current && role.rank < 255)
+    .sort((a, b) => a.rank - b.rank)[0];
+
+  if (!next) {
+    throw new RobloxError('이미 승급할 수 있는 최고 직급입니다.');
+  }
+
+  await setRank(gid, uid, next.rank);
 }
 
 export async function demote(groupId: number, userId: number): Promise<void> {
-  await noblox.demote(assertUserId(groupId), assertUserId(userId));
+  const gid = assertGroupId(groupId);
+  const uid = assertUserId(userId);
+
+  const current = await getRankInGroup(gid, uid);
+  if (current <= 0) {
+    throw new RobloxError('그룹에 가입하지 않은 사용자입니다. 그룹 가입 후 다시 시도해 주세요.');
+  }
+
+  const roles = await getGroupRoles(gid);
+  const lower = roles
+    .filter((role) => role.rank < current && role.rank >= 1)
+    .sort((a, b) => b.rank - a.rank)[0];
+
+  if (!lower) {
+    throw new RobloxError('가장 낮은 직급이라 더 강등할 수 없습니다.');
+  }
+
+  await setRank(gid, uid, lower.rank);
 }
 
+/**
+ * 그룹에서 내보내기(추방).
+ *
+ * Roblox Open Cloud Groups API 는 멤버 제거 엔드포인트를 공식 제공하지 않습니다.
+ * (문서에 없고, 웹 전용 `DELETE /v1/groups/{id}/users/{userId}` 만 존재)
+ * 거짓 성공을 만들지 않고 분명한 오류를 던집니다.
+ */
 export async function exile(groupId: number, userId: number): Promise<void> {
-  await noblox.exile(assertUserId(groupId), assertUserId(userId));
+  assertGroupId(groupId);
+  assertUserId(userId);
+
+  throw new RobloxUnsupportedError(
+    '그룹 멤버 추방',
+    'Roblox 그룹 페이지(멤버 관리)에서 직접 내보내 주세요.',
+  );
 }
 
 export interface JoinRequest {
@@ -306,18 +747,39 @@ export interface JoinRequest {
 }
 
 export async function getJoinRequests(groupId: number, limit = 20): Promise<JoinRequest[]> {
-  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
-  const page = await noblox.getJoinRequests(assertUserId(groupId), 'Asc', count as never);
-  return (page.data ?? []).map((request) => ({
-    userId: request.requester.userId,
-    username: request.requester.username,
+  const gid = assertGroupId(groupId);
+  const count = Math.min(20, Math.max(1, Math.trunc(limit) || 20));
+
+  const payload = await requestJson<{ groupJoinRequests?: { user?: string }[] }>(
+    `${CLOUD}/groups/${gid}/join-requests?maxPageSize=${count}`,
+    { apiKey: true },
+  );
+
+  const ids = (payload.groupJoinRequests ?? [])
+    .map((request) => Number(String(request.user ?? '').split('/').pop()))
+    .filter((id) => Number.isSafeInteger(id) && id > 0);
+
+  const users = await getUsersByIds(ids);
+
+  return ids.map((id) => ({
+    userId: id,
+    username: users.get(id)?.name ?? `사용자 ${id}`,
   }));
 }
 
-
-
+/**
+ * 그룹 자금(로벅스) 조회.
+ *
+ * Roblox Open Cloud 에는 그룹 자금 조회 API 가 없습니다.
+ * (웹 전용 `economy.roblox.com/v1/groups/{id}/currency` 는 쿠키 인증만 지원)
+ */
 export async function getGroupFunds(groupId: number): Promise<number> {
-  return noblox.getGroupFunds(groupId);
+  assertGroupId(groupId);
+
+  throw new RobloxUnsupportedError(
+    '그룹 자금 조회',
+    'Roblox 그룹 페이지의 자금(Payouts) 화면에서 확인해 주세요.',
+  );
 }
 
 export interface AuditEntry {
@@ -329,14 +791,32 @@ export interface AuditEntry {
   raw: unknown;
 }
 
+/**
+ * 그룹 감사 로그를 읽습니다.
+ *
+ * Open Cloud 의 `GET /legacy-groups/v1/groups/{groupId}/audit-log` 는
+ * `x-api-key` + `legacy-group:manage` 스코프로 지원됩니다.
+ */
 export async function getAuditLogEntries(groupId: number, limit = 25): Promise<AuditEntry[]> {
+  const gid = assertGroupId(groupId);
   const count = Math.min(100, Math.max(1, Math.trunc(limit) || 25));
-  const page = await noblox.getAuditLog(assertUserId(groupId), '', undefined, 'Desc', count as never);
+
+  const page = await requestJson<{
+    data?: {
+      actionType?: string;
+      actor?: { user?: { username?: string; userId?: number } };
+      created?: string;
+      description?: unknown;
+    }[];
+  }>(`${LEGACY_GROUPS}/groups/${gid}/audit-log?limit=${pageSize(count, 25)}&sortOrder=Desc`, {
+    apiKey: true,
+  });
+
   return (page.data ?? []).map((entry) => ({
-    actionType: entry.actionType,
+    actionType: String(entry.actionType ?? 'Unknown'),
     actorName: entry.actor?.user?.username ?? '알 수 없음',
-    actorId: entry.actor?.user?.userId ?? 0,
-    created: entry.created ?? new Date(),
+    actorId: Number(entry.actor?.user?.userId ?? 0),
+    created: entry.created ? new Date(entry.created) : new Date(),
     description: stringifyDescription(entry.description),
     raw: entry.description,
   }));
@@ -365,47 +845,60 @@ export interface RoleMember {
   displayName: string;
 }
 
-/** 그룹에서의 직급 이름 (미가입이면 "Guest") */
-export async function getRankName(groupId: number, userId: number): Promise<string> {
-  return noblox.getRankNameInGroup(groupId, userId);
-}
-
 /** 특정 직급(역할)에 속한 멤버 목록 */
 export async function getRoleMembers(
   groupId: number,
   roleId: number,
   limit = 20,
 ): Promise<RoleMember[]> {
-  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
-  const players = await noblox.getPlayers(assertUserId(groupId), assertRoleId(roleId), 'Asc', count);
-  return (players ?? []).map((player) => ({
-    userId: player.userId,
-    username: player.username,
-    displayName: player.displayName,
+  const gid = assertGroupId(groupId);
+  const rid = assertRoleId(roleId);
+
+  const payload = await requestJson<{
+    data?: { userId?: number; username?: string; displayName?: string }[];
+  }>(`${GROUPS}/v1/groups/${gid}/users?roleId=${rid}&limit=${pageSize(limit)}&sortOrder=Asc`);
+
+  return arrayData(payload).map((player) => ({
+    userId: Number(player.userId ?? 0),
+    username: String(player.username ?? ''),
+    displayName: String(player.displayName ?? player.username ?? ''),
   }));
 }
 
-export async function searchGroups(keyword: string, limit = 5): Promise<
-  { id: number; name: string; memberCount: number; description: string }[]
-> {
-  const groups = await noblox.searchGroups(keyword, true, limit);
-  return (groups ?? []).map((group) => ({
-    id: group.id,
-    name: group.name,
-    memberCount: group.memberCount,
-    description: group.description ?? '',
-  }));
+export async function searchGroups(
+  keyword: string,
+  limit = 5,
+): Promise<{ id: number; name: string; memberCount: number; description: string }[]> {
+  const trimmed = String(keyword ?? '').trim();
+  if (!trimmed) return [];
+
+  const count = Math.max(1, Math.trunc(limit) || 5);
+  const payload = await requestJson<{
+    data?: { id?: number; name?: string; memberCount?: number; description?: string }[];
+  }>(`${GROUPS}/v1/groups/search?keyword=${encodeURIComponent(trimmed)}&limit=${pageSize(count)}`);
+
+  return arrayData(payload)
+    .slice(0, count)
+    .map((group) => ({
+      id: Number(group.id ?? 0),
+      name: String(group.name ?? ''),
+      memberCount: Number(group.memberCount ?? 0),
+      description: String(group.description ?? ''),
+    }));
 }
 
 export async function getGroupGames(
   groupId: number,
 ): Promise<{ id: number; name: string; placeId?: number }[]> {
   try {
-    const games = await noblox.getGroupGames(groupId);
-    return (games ?? []).map((game) => ({
-      id: game.id,
-      name: game.name,
-      placeId: game.rootPlace?.id,
+    const payload = await requestJson<{
+      data?: { id?: number; name?: string; rootPlace?: { id?: number } }[];
+    }>(`${GAMES}/v2/groups/${assertGroupId(groupId)}/games?accessFilter=Public&limit=10&sortOrder=Asc`);
+
+    return arrayData(payload).map((game) => ({
+      id: Number(game.id ?? 0),
+      name: String(game.name ?? ''),
+      placeId: game.rootPlace?.id ? Number(game.rootPlace.id) : undefined,
     }));
   } catch {
     return [];

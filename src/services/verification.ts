@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 
-import { describeError, getUser, resolveUser, type RobloxUser } from './roblox';
+import { describeError, getProfileAbout, getUser, resolveUser, type RobloxUser } from './roblox';
 import * as store from './store';
 
 /**
@@ -150,8 +150,18 @@ export async function confirmCode(discordId: string, guildId?: string): Promise<
     }
   }
 
+  // 프로필 소개(About)는 공개 API 가 비워 보내므로 Open Cloud 로 읽습니다.
+  const about = await getProfileAbout(pending.robloxId);
+  if (!about.available) {
+    return {
+      ok: false,
+      message:
+        '로블록스 프로필 소개(About)를 읽지 못했습니다.\n`ROBLOX_API_KEY` 에 `user.advanced:read` 스코프가 있는지, 프로필 소개의 공개 범위가 "모든 사용자"인지 확인해 주세요.',
+    };
+  }
+
   // 대소문자를 구분하지 않아, 코드를 소문자로 붙여 넣어도 인식합니다.
-  const description = (user.description ?? '').toUpperCase();
+  const description = (about.about ?? '').toUpperCase();
   if (!description.includes(pending.code.toUpperCase())) {
     const expiresAt = Math.floor(pending.expiresAt / 1000);
     return {
