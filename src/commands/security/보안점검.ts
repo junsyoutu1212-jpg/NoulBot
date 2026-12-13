@@ -1,10 +1,9 @@
 import { EmbedBuilder, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import type { GuildMember } from 'discord.js';
-import noblox from 'noblox.js';
 
 import { COLORS } from '../../lib/constants';
 import { ensureGuild, ensureStaff } from '../../lib/guards';
-import { getGroupInfo } from '../../services/roblox';
+import { checkGroupAccess, getGroupInfo } from '../../services/roblox';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -24,12 +23,14 @@ const command: BotCommand = {
     const checks: string[] = [];
     const settings = store.getGuild(guildId);
 
-    // 1) 로블록스 로그인
+    // 1) Open Cloud API 키(그룹 접근)
     try {
-      const current = await noblox.getCurrentUser('UserName');
-      checks.push(`✅ 로블록스 로그인: ${current}`);
+      const cloudGroup = await checkGroupAccess(interaction.client.config.groupId);
+      checks.push(`✅ Open Cloud API 키: ${cloudGroup.name} 그룹 접근 성공`);
     } catch {
-      checks.push('❌ 로블록스 로그인 실패 — `ROBLOX_COOKIE` 갱신 필요');
+      checks.push(
+        '❌ Open Cloud API 키 접근 실패 — `ROBLOX_API_KEY` 와 권한 스코프(group:read·group:write·legacy-group:manage) 확인',
+      );
     }
 
     // 2) 그룹 접근

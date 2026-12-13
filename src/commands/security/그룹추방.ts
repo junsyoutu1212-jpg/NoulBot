@@ -10,7 +10,7 @@ import type { BotCommand } from '../../types/command';
 const command: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('그룹추방')
-    .setDescription('로블록스 그룹에서 멤버를 추방합니다. (관리자)')
+    .setDescription('그룹에서 멤버를 추방합니다. (관리자 · Roblox Open Cloud 미지원 안내)')
     .addStringOption((option) =>
       option.setName('닉네임').setDescription('로블록스 닉네임').setRequired(true).setMaxLength(20),
     )
@@ -36,7 +36,10 @@ const command: BotCommand = {
     try {
       await exile(interaction.client.config.groupId, user.id);
     } catch (error) {
-      await respondError(interaction, describeError(error));
+      await respondError(
+        interaction,
+        `${describeError(error)}\n-# 추방 대신 \`/블랙리스트추가\` 로 계정을 기록해 둘 수 있습니다.`,
+      );
       return;
     }
 

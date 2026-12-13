@@ -18,7 +18,7 @@ const command: BotCommand = {
       option.setName('사유').setDescription('추가 사유').setRequired(true).setMaxLength(200),
     )
     .addBooleanOption((option) =>
-      option.setName('추방').setDescription('그룹에서도 바로 추방할지').setRequired(false),
+      option.setName('추방').setDescription('그룹에서도 바로 추방할지 (Roblox Open Cloud 미지원으로 기록만 됩니다)').setRequired(false),
     ),
 
   async execute(interaction) {
@@ -51,12 +51,14 @@ const command: BotCommand = {
     });
 
     let exiled = false;
+    let exileNote = '';
     if (shouldExile) {
       try {
         await exile(interaction.client.config.groupId, user.id);
         exiled = true;
       } catch (error) {
         console.error('[블랙리스트] 추방 실패:', error);
+        exileNote = describeError(error);
       }
     }
 
@@ -67,7 +69,7 @@ const command: BotCommand = {
           .setColor(COLORS.danger)
           .addFields(
             { name: '계정', value: `${user.name} (${user.id})`, inline: true },
-            { name: '추방', value: exiled ? '완료' : shouldExile ? '실패' : '안 함', inline: true },
+            { name: '추방', value: exiled ? '완료' : shouldExile ? `미지원/실패: ${exileNote}` : '안 함', inline: true },
             { name: '사유', value: reason },
           ),
       ],
