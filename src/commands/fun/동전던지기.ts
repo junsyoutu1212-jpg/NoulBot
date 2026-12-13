@@ -4,7 +4,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS, formatNumber } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
-import { payout, placeBet } from '../../services/economy';
+import { payout, placeBet, refundBet } from '../../services/economy';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -43,8 +43,10 @@ const command: BotCommand = {
 
     const result = randomInt(0, 2) === 0 ? '앞면' : '뒷면';
     const won = choice ? choice === result : null;
-    const reward = won && bet > 0 ? bet * 2 : won === false && bet > 0 ? 0 : bet > 0 ? bet : 0;
+    const reward = won && bet > 0 ? bet * 2 : 0;
 
+    // 선택 없이 걸었거나 맞힌 경우가 아니면 판돈을 돌려줍니다.
+    if (won === null && bet > 0) refundBet(guildId, interaction.user.id, bet);
     if (reward > 0) payout(guildId, interaction.user.id, reward);
 
     const wallet = store.getWallet(guildId, interaction.user.id);

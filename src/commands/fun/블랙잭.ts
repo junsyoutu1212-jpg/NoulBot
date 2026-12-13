@@ -11,7 +11,7 @@ import {
 
 import { COLORS, formatNumber } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
-import { MAX_BET, payout, placeBet } from '../../services/economy';
+import { MAX_BET, payout, placeBet, refundBet } from '../../services/economy';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -114,24 +114,56 @@ const command: BotCommand = {
         .setDescription(note ?? `베팅: ${formatNumber(bet)}P\n히트 또는 스탠드를 골라 주세요. (30초)`)
         .setFooter({ text: '21에 가까운 쪽이 이깁니다. 블랙잭은 2.5배' });
 
-    const finish = async (note: string, payoutAmount: number, color: number) => {
+    const finish = async (
+      note: string,
+      payoutAmount: number,
+      color: number,
+      options: { refund?: boolean } = {},
+    ) => {
       if (settled) return;
       settled = true;
 
-      if (payoutAmount > 0) payout(guildId, interaction.user.id, payoutAmount);
+      if (payoutAmount > 0) {
+        // 판돈을 그대로 돌려주는 경우(무승부·시간 종료)에는 하루 베팅 한도도 되돌립니다.
+        if (options.refund) refundBet(guildId, interaction.user.id, payoutAmount);
+        else payout(guildId, interaction.user.id, payoutAmount);
+      }
       const wallet = store.getWallet(guildId, interaction.user.id);
 
       await interaction
         .editReply({
           embeds: [
             embed(false, note).setColor(color).setFooter({
-              text: `${payoutAmount > 0 ? `+${formatNumber(payoutAmount - bet)}P` : `-${formatNumber(bet)}P`} · 보유 ${formatNumber(wallet.points)}P`,
+              text: `${payoutAmount > 0 ? `${payoutAmount - bet >= 0 ? '+' : ''}${formatNumber(payoutAmount - bet)}P` : `-${formatNumber(bet)}P`} · 보유 ${formatNumber(wallet.points)}P`,
             }),
           ],
           components: [],
         })
         .catch(() => {});
     };
+
+    // 첫 두 장이 블랙잭(21)이면 히트할 수 없으므로 바로 정산합니다.
+    // (지금까지는 자연 블랙잭에도 히트 버튼을 눌러 21을 넘겨 버릴 수 있었습니다.)
+    const playerNatural = isNaturalBlackjack(player);
+    const dealerNatural = isNaturalBlackjack(dealer);
+
+    if (playerNatural || dealerNatural) {
+      const playerTotal = total(player);
+      const dealerTotal = total(dealer);
+
+      if (playerNatural && dealerNatural) {
+        await finish(`무승부 — 둘 다 블랙잭 (${playerTotal} vs ${dealerTotal})`, bet, COLORS.warning, { refund: true });
+      } else if (playerNatural) {
+        await finish(
+          `블랙잭! ${playerTotal} vs ${dealerTotal}`,
+          Math.floor(bet * 2.5),
+          COLORS.success,
+        );
+      } else {
+        await finish(`딜러 블랙잭 — 패배 (${playerTotal} vs ${dealerTotal})`, 0, COLORS.danger);
+      }
+      return;
+    }
 
     const message = await interaction.editReply({ embeds: [embed(true)], components: [buttons()] });
     const collector = message.createMessageComponentCollector({ time: 30_000 });
@@ -178,7 +210,7 @@ const command: BotCommand = {
             embeds: [embed(false, `무승부! 둘 다 블랙잭 (${playerTotal} vs ${dealerTotal})`).setColor(COLORS.warning)],
             components: [],
           });
-          await finish(`무승부 — 블랙잭 대 블랙잭`, bet, COLORS.warning);
+          await finish(`무승부 — 블랙잭 대 블랙잭`, bet, COLORS.warning, { refund: true });
           return;
         }
 
@@ -201,7 +233,7 @@ const command: BotCommand = {
             embeds: [embed(false, `무승부 ${playerTotal} vs ${dealerTotal}`).setColor(COLORS.warning)],
             components: [],
           });
-          await finish(`무승부 ${playerTotal} vs ${dealerTotal}`, bet, COLORS.warning);
+          await finish(`무승부 ${playerTotal} vs ${dealerTotal}`, bet, COLORS.warning, { refund: true });
           return;
         }
 
@@ -216,7 +248,7 @@ const command: BotCommand = {
         // 게임이 끝나기 전에 오류가 났다면 베팅을 돌려줍니다.
         if (!settled) {
           settled = true;
-          payout(guildId, interaction.user.id, bet);
+          refundBet(guildId, interaction.user.id, bet);
         }
       }
     });
@@ -224,7 +256,7 @@ const command: BotCommand = {
     collector.on('end', async (_collected, reason) => {
       if (reason !== 'time' || settled) return;
 
-      await finish('시간이 끝나 게임이 종료되었습니다. (베팅은 돌려받습니다)', bet, COLORS.warning);
+      await finish('시간이 끝나 게임이 종료되었습니다. (베팅은 돌려받습니다)', bet, COLORS.warning, { refund: true });
     });
   },
 };

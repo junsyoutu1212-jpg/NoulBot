@@ -4,7 +4,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS, formatNumber } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
-import { MAX_BET, payout, placeBet } from '../../services/economy';
+import { MAX_BET, payout, placeBet, refundBet } from '../../services/economy';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -57,9 +57,9 @@ const command: BotCommand = {
     const next = randomInt(1, 14);
     const diff = compareCards(current, next);
 
-    // 같은 숫자면 무승부로 베팅금을 돌려줍니다.
+    // 같은 숫자면 무승부로 베팅금을 돌려줍니다. (하루 베팅 한도도 함께 되돌림)
     if (diff === 0) {
-      payout(guildId, interaction.user.id, bet);
+      refundBet(guildId, interaction.user.id, bet);
     } else {
       const won = (diff > 0 && guess === '높음') || (diff < 0 && guess === '낮음');
       if (won) payout(guildId, interaction.user.id, bet * 2);

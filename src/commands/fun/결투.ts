@@ -11,7 +11,7 @@ import {
 
 import { COLORS, formatNumber } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
-import { MAX_BET, payout, placeBet } from '../../services/economy';
+import { MAX_BET, payout, placeBet, refundBet } from '../../services/economy';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -116,8 +116,8 @@ const command: BotCommand = {
 
         const targetBet = placeBet(guildId, target.id, bet);
         if (!targetBet.ok) {
-          // 상대 베팅이 실패하면 신청자 베팅을 돌려줍니다.
-          payout(guildId, interaction.user.id, bet);
+          // 상대 베팅이 실패하면 신청자 베팅을 돌려줍니다. (하루 베팅 한도도 함께 되돌림)
+          refundBet(guildId, interaction.user.id, bet);
           settled = true;
           collector.stop('failed');
           await button.update({
@@ -155,7 +155,7 @@ const command: BotCommand = {
 
         if (!settled) {
           settled = true;
-          payout(guildId, interaction.user.id, bet);
+          refundBet(guildId, interaction.user.id, bet);
         }
       }
     });

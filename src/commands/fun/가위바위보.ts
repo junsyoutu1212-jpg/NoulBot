@@ -4,7 +4,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS, formatNumber } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
-import { payout, placeBet } from '../../services/economy';
+import { payout, placeBet, refundBet } from '../../services/economy';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -51,7 +51,7 @@ const command: BotCommand = {
 
     let reward = 0;
     if (outcome === 'win' && bet > 0) reward = bet * 2;
-    if (outcome === 'tie' && bet > 0) reward = bet;
+    if (outcome === 'tie' && bet > 0) refundBet(guildId, interaction.user.id, bet);
     if (reward > 0) payout(guildId, interaction.user.id, reward);
 
     const wallet = store.getWallet(guildId, interaction.user.id);

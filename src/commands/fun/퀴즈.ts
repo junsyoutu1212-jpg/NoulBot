@@ -66,11 +66,17 @@ const command: BotCommand = {
 
     const collector = message.createMessageComponentCollector({ time: 20_000 });
 
+    // 버튼을 연타하거나 두 사람이 동시에 눌러도 보상이 두 번 지급되지 않게 합니다.
+    let answered = false;
+
     collector.on('collect', async (button) => {
       if (button.user.id !== interaction.user.id) {
         await button.reply({ content: '이 퀴즈는 명령을 실행한 사람만 풀 수 있습니다.', flags: MessageFlags.Ephemeral });
         return;
       }
+
+      if (answered) return;
+      answered = true;
 
       const picked = Number(button.customId.replace('quiz_', ''));
       const correct = picked === quiz.answer;
