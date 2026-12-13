@@ -112,9 +112,12 @@ export interface MockMember {
   };
   permissions: ReturnType<typeof createPermissionSet>;
   moderatable: boolean;
+  nickname: string | null;
+  setNickname(name: string | null, reason?: string): Promise<MockMember>;
   timeout(ms: number, reason?: string): Promise<void>;
   addedRoles: string[];
   removedRoles: string[];
+  nicknames: (string | null)[];
   timeouts: { ms: number; reason?: string }[];
 }
 
@@ -155,11 +158,18 @@ export function createMember(options: {
     },
     permissions: createPermissionSet(options.permissions ?? []),
     moderatable: options.moderatable ?? true,
+    nickname: null,
+    async setNickname(name: string | null) {
+      member.nickname = name;
+      member.nicknames.push(name);
+      return member;
+    },
     async timeout(ms: number, reason?: string) {
       member.timeouts.push({ ms, reason });
     },
     addedRoles: [],
     removedRoles: [],
+    nicknames: [],
     timeouts: [],
   };
 
@@ -215,7 +225,8 @@ export function createGuild(options: {
       guild.verificationCalls.push({ level, ...(reason ? { reason } : {}) });
     },
     members: {
-      async fetch(memberId: string) {
+      async fetch(memberId?: string) {
+        if (!memberId) return new Collection(members.map((member) => [member.id, member]));
         return members.find((member) => member.id === memberId) ?? null;
       },
       me: options.me ?? null,
@@ -292,6 +303,7 @@ export function createSendableChannel(channelId = 'channel-1', sent: any[] = [])
 export interface MockInteraction {
   guildId: string | null;
   channelId: string;
+  channel: any;
   user: {
     id: string;
     tag: string;
@@ -318,6 +330,7 @@ export interface MockInteraction {
 export interface InteractionOptions {
   guildId?: string | null;
   channelId?: string;
+  channel?: any;
   userId?: string;
   user?: Partial<MockInteraction['user']>;
   member?: MockMember | null;
@@ -356,6 +369,7 @@ export function createInteraction(options: InteractionOptions = {}): MockInterac
   const interaction: MockInteraction = {
     guildId,
     channelId: options.channelId ?? 'channel-1',
+    channel: options.channel ?? createSendableChannel(options.channelId ?? 'channel-1'),
     user: {
       id: userId,
       tag: `${userId}#0001`,

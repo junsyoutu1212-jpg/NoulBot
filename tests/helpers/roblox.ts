@@ -205,7 +205,43 @@ export function createRobloxStubber(): RobloxStubber {
       const roleId = Number(url.searchParams.get('roleId') ?? 0);
       const limit = Number(url.searchParams.get('limit') ?? 10);
       const value = (await resolveStub('getPlayers', TEST_GROUP_ID, roleId, 'Asc', limit)) ?? [];
-      return jsonResponse({ data: Array.isArray(value) ? value : [] });
+      const list = Array.isArray(value) ? value : [];
+      const roleList = await roles();
+      const role = roleList.find((item: any) => Number(item.id) === roleId);
+
+      // 실제 API 처럼 `{ user, role }` 중첩 구조로 돌려줍니다.
+      return jsonResponse({
+        data: list.map((entry: any) => ({
+          user: {
+            userId: Number(entry.userId ?? entry.user?.userId ?? 0),
+            username: String(entry.username ?? entry.user?.username ?? ''),
+            displayName: String(entry.displayName ?? entry.user?.displayName ?? entry.username ?? ''),
+          },
+          role: {
+            id: Number(entry.roleId ?? entry.role?.id ?? roleId),
+            name: String(entry.roleName ?? entry.role?.name ?? role?.name ?? ''),
+            rank: Number(entry.rank ?? entry.role?.rank ?? role?.rank ?? 0),
+          },
+        })),
+        nextPageCursor: null,
+      });
+    }
+
+    if (method === 'GET' && /^\/cloud\/v2\/groups\/\d+\/memberships$/.exec(path)) {
+      const filter = String(url.searchParams.get('filter') ?? '');
+      const matchRole = /roles\/(\d+)/.exec(filter);
+      const roleId = matchRole ? Number(matchRole[1]) : 0;
+      const value = (await resolveStub('getRoleMemberships', TEST_GROUP_ID, roleId)) ?? [];
+      const list = Array.isArray(value) ? value : [];
+
+      return jsonResponse({
+        groupMemberships: list.map((entry: any) => ({
+          path: `groups/${TEST_GROUP_ID}/memberships/${entry.userId}`,
+          user: `users/${entry.userId}`,
+          role: `groups/${TEST_GROUP_ID}/roles/${roleId}`,
+          state: entry.state ?? 'MEMBER',
+        })),
+      });
     }
 
     if (method === 'GET' && /^\/v1\/groups\/search$/.exec(path)) {
