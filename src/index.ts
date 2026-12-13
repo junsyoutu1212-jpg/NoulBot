@@ -17,6 +17,7 @@ import { handleInteraction } from './events/interactionCreate';
 import { handleMessage } from './events/messageCreate';
 import { startMonitors, stopMonitors } from './services/monitors';
 import { checkGroupAccess } from './services/roblox';
+import { resumeRaidLocks } from './services/security';
 import { saveNow } from './services/store';
 import type { BotCommand, BotConfig } from './types/command';
 
@@ -59,6 +60,9 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
+    // 채팅 포인트·도배/매크로 감지는 메시지 본문이 필요합니다.
+    // (Developer Portal > Bot > Privileged Gateway Intents 에서 켜 둔 상태)
+    GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMembers,
   ],
 });
@@ -76,6 +80,11 @@ console.log(`[명령어] 총 ${client.commands.size}개 로드`);
 client.once(Events.ClientReady, (readyClient) => {
   console.log(`[NoulBot] 디스코드 로그인 완료: ${readyClient.user.tag} (서버 ${readyClient.guilds.cache.size}개)`);
   startMonitors(readyClient);
+
+  // 재시작 전에 켜 둔 레이드 잠금이 남아 있으면 이어서 해제합니다.
+  void resumeRaidLocks(readyClient).catch((error) => {
+    console.error('[NoulBot] 레이드 잠금 복구 실패:', error);
+  });
 });
 
 client.on(Events.InteractionCreate, (interaction) => {
