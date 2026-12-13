@@ -4,13 +4,24 @@ import type { ChatInputCommandInteraction, GuildMember } from 'discord.js';
 import { COLORS } from './constants';
 import { describeError, resolveUser, type RobloxUser } from '../services/roblox';
 
-/** 권한이 있는 관리자인지 (서버 소유자·관리자·지정 역할·역할 관리/서버 관리 권한) */
+/**
+ * 권한이 있는 관리자인지 (서버 소유자·관리자·지정 역할·역할 관리/서버 관리 권한)
+ *
+ * `adminRoleId` 는 쉼표로 구분된 여러 역할 ID 를 받을 수 있습니다.
+ * (예: `123456789012345678,234567890123456789`) 그중 하나라도 가지고 있으면 관리자입니다.
+ */
 export function isStaff(member: GuildMember | null, adminRoleId: string): boolean {
   if (!member) return false;
 
   // 서버 소유자는 항상 관리자입니다.
   if (member.guild?.ownerId && member.id === member.guild.ownerId) return true;
-  if (adminRoleId && member.roles?.cache?.has(adminRoleId)) return true;
+
+  const adminRoleIds = String(adminRoleId ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+
+  if (adminRoleIds.some((id) => member.roles?.cache?.has(id))) return true;
 
   const permissions = member.permissions;
   if (!permissions) return false;
