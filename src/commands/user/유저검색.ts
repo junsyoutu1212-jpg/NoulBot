@@ -2,7 +2,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS, discordTime, formatNumber, truncate } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
-import { describeError, getGroupInfo, getGroupMembership, resolveUser } from '../../services/roblox';
+import { describeError, getAvatarImage, getGroupInfo, getGroupMembership, resolveUser } from '../../services/roblox';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
@@ -24,9 +24,10 @@ const command: BotCommand = {
 
     try {
       const user = await resolveUser(input);
-      const [membership, group] = await Promise.all([
+      const [membership, group, avatar] = await Promise.all([
         getGroupMembership(groupId, user.id).catch(() => null),
         getGroupInfo(groupId).catch(() => null),
+        getAvatarImage(user.id).catch(() => null),
       ]);
 
       const link = store.getVerifiedByRoblox(user.id);
@@ -39,7 +40,7 @@ const command: BotCommand = {
             .setTitle(`${user.displayName} (@${user.name})`)
             .setURL(`https://www.roblox.com/users/${user.id}/profile`)
             .setColor(COLORS.info)
-            .setThumbnail(`https://www.roblox.com/headshot-thumbnail/image?userId=${user.id}&width=150&height=150&format=png`)
+            .setThumbnail(avatar)
             .addFields(
               { name: '로블록스 ID', value: String(user.id), inline: true },
               { name: '계정 생성', value: created ? `${discordTime(created, 'd')} (${formatNumber(days ?? 0)}일)` : '알 수 없음', inline: true },
