@@ -11,40 +11,12 @@ import {
 /**
  * 명령어 테스트 공용 도구.
  * - 관리자 멤버로 상호작용을 만들고
- * - 로블록스(noblox.js) 응답을 바꿔치기합니다.
+ * - 로블록스 응답을 가짜 HTTP(fetch)로 바꿔치기합니다.
  */
 
-const noblox = require('noblox.js') as Record<string, any>;
+import { createRobloxStubber } from './roblox';
 
-export interface NobloxStubber {
-  /** noblox 함수를 바꿔치기하고 호출 인자를 기록합니다. */
-  stub(name: string, value: any): any[];
-  restoreAll(): void;
-}
-
-export function createNobloxStubber(): NobloxStubber {
-  const restores: (() => void)[] = [];
-
-  return {
-    stub(name, value) {
-      const calls: any[] = [];
-      const original = noblox[name];
-
-      noblox[name] = async (...args: any[]) => {
-        calls.push(args);
-        return typeof value === 'function' ? value(...args) : value;
-      };
-
-      restores.push(() => {
-        noblox[name] = original;
-      });
-      return calls;
-    },
-    restoreAll() {
-      while (restores.length) restores.pop()!();
-    },
-  };
-}
+export { createRobloxStubber };
 
 export function adminMember(id = 'admin-1') {
   return createMember({ id, permissions: [PermissionFlagsBits.Administrator] });
