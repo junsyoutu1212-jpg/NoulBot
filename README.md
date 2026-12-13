@@ -1,7 +1,7 @@
 # NoulBot
 
 로블록스 그룹 관리 · 계정 인증 · 보안 · 경제 시스템을 한 번에 다루는 디스코드 봇입니다.
-**TypeScript** + **discord.js v14** + **noblox.js** 로 만들었고, 슬래시 명령어는 전부 한국어입니다.
+**TypeScript** + **discord.js v14** + **Roblox Open Cloud API** 로 만들었고, 슬래시 명령어는 전부 한국어입니다.
 
 - 5개 분류 **69개 슬래시 명령어** + 채팅 포인트 자동 적립 = **70개 기능** → [ROADMAP.md](ROADMAP.md)
 - 네이티브 모듈 없이 동작하는 **JSON 파일 저장소** (Windows 에서도 `npm install` 실패 없음)
@@ -25,7 +25,7 @@
 - **디스코드 애플리케이션** — [Developer Portal](https://discord.com/developers/applications) 에서 Bot 생성
   - Bot → **SERVER MEMBERS INTENT** 켜기 (입장 감지·역할 잠금에 필요)
   - Bot → **MESSAGE CONTENT INTENT** 켜기 (채팅 포인트·도배 감지에 필요)
-- **로블록스 계정 1개** — 그룹 관리 담당(봇 전용 계정 권장). 그룹에서 **멤버 관리 권한**과 대상자보다 **높은 직급** 필요
+- **Roblox Open Cloud API 키 1개** — 그룹 관리용. [Creator Dashboard > Credentials](https://create.roblox.com/dashboard/credentials) 에서 만들고, 그룹 대상으로 `group:read` · `group:write` · `legacy-group:manage` · `user.advanced:read` 스코프를 줍니다. 키를 만든 계정은 그룹에서 **멤버 관리 권한**과 대상자보다 **높은 직급**이 필요합니다.
 - 봇 초대 링크 (역할 관리 권한 포함):
   `https://discord.com/oauth2/authorize?client_id=<DISCORD_CLIENT_ID>&permissions=268435456&scope=bot%20applications.commands`
   - 인증 역할을 지급하려면 봇의 역할을 서버에서 **인증 역할보다 위**로 올려 주세요.
@@ -45,20 +45,37 @@ cp .env.example .env
 | --- | --- | --- |
 | `DISCORD_TOKEN` | ✅ | 봇 토큰 |
 | `DISCORD_CLIENT_ID` | ✅ (명령어 등록) | 애플리케이션 ID |
-| `ROBLOX_COOKIE` | ✅ | 그룹 관리용 로블록스 계정의 `.ROBLOSECURITY` 쿠키 |
+| `ROBLOX_API_KEY` | ✅ | 그룹 관리용 **Roblox Open Cloud API 키** |
 | `ROBLOX_GROUP_ID` | ✅ | 그룹 ID (그룹 주소의 숫자) |
 | `VERIFIED_ROLE_ID` | 권장 | 인증을 마친 사용자에게 줄 디스코드 역할 ID |
-| `ADMIN_ROLE_ID` | 권장 | 관리자 명령을 허용할 역할 ID (없으면 "역할 관리" 권한으로 판정) |
+| `ADMIN_ROLE_ID` | 권장 | 관리자 명령을 허용할 역할 ID (여러 개는 쉼표로 구분, 없으면 "역할 관리" 권한으로 판정) |
 | `DATA_DIR` | 선택 | 데이터 파일 위치 (기본 `./data`) |
 
-### 로블록스 쿠키(`.ROBLOSECURITY`) 준비
+### Roblox Open Cloud API 키 준비
 
-1. 그룹 관리를 맡을 로블록스 계정으로 [roblox.com](https://www.roblox.com) 로그인
-2. F12 → **Application**(저장소) → **Cookies** → `https://www.roblox.com` → `.ROBLOSECURITY` 값 복사
-3. `.env` 의 `ROBLOX_COOKIE=` 뒤에 붙여 넣기
+1. 그룹 관리 권한이 있는 로블록스 계정으로 [Creator Dashboard > Credentials](https://create.roblox.com/dashboard/credentials) 에 접속
+2. **Create API Key** → 이름 입력 → **Add API System** 에서 `Groups` 선택
+3. 그룹 ID 를 대상으로 추가하고 아래 스코프를 체크
 
-> ⚠️ 이 쿠키는 **비밀번호와 같습니다.** 공개 저장소·스크린샷·채팅에 절대 올리지 마세요.
-> 비밀번호를 바꾸거나 로그아웃하면 만료됩니다. 그룹 관리 전용 계정 사용을 권장합니다.
+| 스코프 | 쓰는 곳 |
+| --- | --- |
+| `group:read` | 그룹 역할·가입 요청 읽기 (`/직급목록`, `/가입대기목록`) |
+| `group:write` | 직급 변경·가입 요청 처리 (`/직급변경`, `/승급`, `/강등`, `/대량직급변경`) |
+| `legacy-group:manage` | 그룹 감사 로그 (`/감사로그감시`, `/대량승급감지`, `/로벅스지출알림`) |
+| `user.advanced:read` | 프로필 소개(About) 읽기 (`/인증 코드 확인`) |
+
+4. 발급된 키를 `.env` 의 `ROBLOX_API_KEY=` 뒤에 붙여 넣기
+
+> ⚠️ 이 키는 **그룹 관리 권한을 가진 비밀 값**입니다. 공개 저장소·스크린샷·채팅에 올리지 마세요.
+> 키는 언제든 Creator Dashboard 에서 폐기(revoke)할 수 있습니다.
+
+### 인증에 필요한 소개(About) 읽기
+
+로블록스는 2026년 8월부터 공개 API 에서 다른 사용자의 프로필 소개(`description`)를 빈 값으로 보냅니다.
+그래서 `/인증` 코드 확인은 Open Cloud `GET /cloud/v2/users/{id}` 의 `about` 필드를 읽습니다.
+- API 키에 `user.advanced:read` 스코프가 필요합니다.
+- 사용자가 프로필 소개의 공개 범위를 "모든 사용자"로 두어야 읽을 수 있습니다. (2026-12-07 부터 적용되는 Roblox 설정)
+- 읽지 못하면 `/인증 확인` 이 그 이유를 안내합니다.
 
 ## 명령어 등록
 
@@ -87,7 +104,7 @@ npm start       # node dist/index.js
 [명령어] /직급변경 (group)
 ...
 [명령어] 총 69개 로드
-[NoulBot] 로블록스 로그인 완료: <계정명> (<userId>)
+[NoulBot] Open Cloud API 연결 확인: <그룹명> (1,234명)
 [NoulBot] 디스코드 로그인 완료: NoulBot#0000 (서버 1개)
 [감시] 백그라운드 감시를 시작했습니다.
 ```
@@ -97,13 +114,13 @@ npm start       # node dist/index.js
 코드를 고친 뒤에는 아래 명령으로 전체 테스트를 돌려 주세요.
 
 ```bash
-npm test        # node:test + tsx — 492개 테스트
+npm test        # node:test + tsx — 517개 테스트
 npm run typecheck   # 타입 검사만 (tsc --noEmit)
 ```
 
 - `tests/unit/*.test.ts` 에 저장소·경제·보안·인증·로블록스 래퍼·감시·이벤트·명령어 테스트가 있습니다.
 - 69개 슬래시 명령어가 모두 로드되는지, 이름이 중복되지 않는지, `data.toJSON()` 이 디스코드 규격에 맞는지도 검사합니다.
-- 디스코드/로블록스에 실제로 접속하지 않습니다. `tests/helpers/fakes.ts` 의 가짜 상호작용과 `noblox.js` 응답 대체로 동작합니다.
+- 디스코드/로블록스에 실제로 접속하지 않습니다. `tests/helpers/fakes.ts` 의 가짜 상호작용과 `tests/helpers/roblox.ts` 의 **가짜 HTTP(fetch) 서버**로 동작합니다. 실제 URL 조립과 응답 해석은 `tests/unit/roblox.test.ts` 가 문서 기준 응답으로 검증합니다.
 - 테스트는 임시 폴더(`os.tmpdir()`)에만 데이터를 쓰므로 `data/noulbot.json` 을 건드리지 않습니다.
 - `npm run build` 는 `src/` 만 컴파일합니다. (`tsconfig.json` 의 `include`/`exclude` 에 `tests` 제외) Wispbyte 512MB 환경에서 빌드가 무거워지지 않습니다.
 
@@ -116,8 +133,8 @@ NoulBot
 ├── tsconfig.json            # strict, src → dist (tests 는 빌드 제외)
 ├── ROADMAP.md               # 70개 기능 로드맵
 ├── data/                    # 실행 중 자동 생성 (noulbot.json)
-├── tests                    # node:test 자동 테스트 (492개)
-│   ├── helpers/             # 가짜 디스코드 상호작용·로블록스 응답
+├── tests                    # node:test 자동 테스트 (517개)
+│   ├── helpers/             # 가짜 디스코드 상호작용·가짜 로블록스 HTTP
 │   └── unit/                # 저장소·서비스·이벤트·명령어 테스트
 └── src
     ├── index.ts             # 진입점: 설정 검증, 명령어/이벤트 등록, 감시 시작
@@ -136,7 +153,7 @@ NoulBot
     │   ├── store.ts         # JSON 영구 저장소 (인증·블랙리스트·지갑·로그·설정)
     │   ├── logger.ts        # 분류별 상세 임베드 로그
     │   ├── security.ts      # 안티어뷰징·레이드 자동 잠금
-    │   ├── roblox.ts        # noblox.js + 로블록스 공개 API 래퍼
+    │   ├── roblox.ts        # Roblox Open Cloud API + 공개 Web API 래퍼 (fetch)
     │   ├── verification.ts  # 인증 코드 발급/확인
     │   ├── economy.ts       # 포인트·베팅 한도·상점 구매
     │   └── monitors.ts      # 감사 로그 감시 (백그라운드)
@@ -158,6 +175,10 @@ NoulBot
 ## 알아 둘 점
 
 - **인증 흐름**: `/인증 시작 닉네임` → 프로필 **소개(About)** 에 코드 입력 → `/인증 확인`
+- **Open Cloud 지원 범위** — 아래는 Open Cloud 가 공식 제공하지 않아 봇이 안내 문구만 보여 줍니다.
+  - 그룹 추방(`/그룹추방`) → Roblox 그룹 페이지에서 직접 처리
+  - 그룹 자금 조회(`/그룹자금`) → 그룹 페이지 Payouts 화면에서 확인
+- **로그인 없이 막힌 공개 API** — 친구 목록(`/친구목록`)·뱃지(`/뱃지조회`)는 Roblox 가 2026년 공개 API 인증 정책으로 막았습니다. 명령어는 막힌 이유를 안내합니다.
 - **베팅**은 하루 한도(`/안티어뷰징 설정 베팅한도`)를 넘으면 자동으로 막힙니다.
 - **레이드 자동 잠금**은 서버 인증 수준을 10분간 "높음"으로 올렸다가 되돌립니다.
 - **날짜 경계**는 기본 `Asia/Seoul` 기준이라 자정(00:00 KST)에 출석·하루 베팅 한도가 초기화됩니다. (`BOT_TIME_ZONE` 으로 변경 가능)

@@ -2,7 +2,7 @@
   "name": "noulbot",
   "version": "0.1.0",
   "private": true,
-  "description": "로블록스 그룹 관리·계정 인증·보안·경제 디스코드 봇 (TypeScript + discord.js + noblox.js)",
+  "description": "로블록스 그룹 관리·계정 인증·보안·경제 디스코드 봇 (TypeScript + discord.js + Roblox Open Cloud API)",
   "main": "dist/index.js",
   "engines": {
     "node": ">=18.0.0"
@@ -19,15 +19,14 @@
     "discord",
     "discord.js",
     "roblox",
-    "noblox.js",
+    "open-cloud",
     "bot",
     "typescript"
   ],
   "license": "MIT",
   "dependencies": {
     "discord.js": "^14.28.1",
-    "dotenv": "^18.0.0",
-    "noblox.js": "^9.0.0"
+    "dotenv": "^18.0.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
