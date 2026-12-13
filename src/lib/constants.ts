@@ -104,6 +104,25 @@ export function currentYear(now: Date = new Date()): number {
 }
 
 /**
+ * 주차 키 (`YYYY-Www`) 를 돌려줍니다. ISO 8601 방식(월요일 시작)입니다.
+ * 주간 활동 순위가 주가 바뀔 때 초기화되도록 하는 기준입니다.
+ */
+export function weekKey(now: Date = new Date()): string {
+  const key = todayKey(now);
+  const [year, month, day] = key.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  // 목요일 기준으로 다시 계산하면 ISO 주차의 연도 경계가 맞습니다.
+  const dayNumber = date.getUTCDay() || 7; // 일요일=7
+  date.setUTCDate(date.getUTCDate() + 4 - dayNumber);
+  const isoYear = date.getUTCFullYear();
+  const yearStart = Date.UTC(isoYear, 0, 1);
+  const week = Math.ceil(((date.getTime() - yearStart) / 86_400_000 + 1) / 7);
+
+  return `${isoYear}-W${String(week).padStart(2, '0')}`;
+}
+
+/**
  * 월/일이 실제 달력에 존재하는지 확인합니다.
  * (예: 2월 31일, 13월 1일 같은 값이 조용히 다음 달로 넘어가는 것을 막습니다.)
  */
