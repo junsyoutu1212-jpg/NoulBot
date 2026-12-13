@@ -23,8 +23,12 @@ const command: BotCommand = {
     const inGuildLinks = links.filter((link) => guild?.members.cache.has(link.discordId));
     const cache = guild?.members.cache ? [...guild.members.cache.values()] : [];
     const humanMembers = cache.filter((member) => !member.user.bot).length;
-    const verifiedCount = inGuildLinks.length || links.length;
-    const rate = humanMembers > 0 ? Math.round((verifiedCount / humanMembers) * 100) : 0;
+
+    // 멤버 캐시가 일부만 로드된 경우, 서버 안 인원만 세면 인증률이 실제보다 낮게 나옵니다.
+    // 캐시가 전체 인원을 담고 있을 때만 서버 기준으로 세고, 그 밖에는 저장소 전체 연결 수를 씁니다.
+    const cacheComplete = Boolean(guild && guild.members.cache.size >= guild.memberCount);
+    const verifiedCount = cacheComplete ? inGuildLinks.length : links.length;
+    const rate = humanMembers > 0 ? Math.min(100, Math.round((verifiedCount / humanMembers) * 100)) : 0;
 
     const warnings = store.listWarnings(guildId);
     const warned = new Set(warnings.map((warning) => warning.userId));

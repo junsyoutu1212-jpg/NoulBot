@@ -54,6 +54,11 @@ const command: BotCommand = {
       return;
     }
 
+    if (role.rank >= 255) {
+      await respondError(interaction, `**${role.name}** 은(는) 그룹 소유자 직급이라 봇이 바꿀 수 없습니다.`);
+      return;
+    }
+
     for (const name of names) {
       try {
         const user = await resolveUser(name);

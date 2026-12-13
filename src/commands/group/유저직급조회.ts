@@ -2,7 +2,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS } from '../../lib/constants';
 import { ensureGuild, respondError, resolveRobloxTarget } from '../../lib/guards';
-import { describeError, getGroupInfo, getRankInGroup, getRankName } from '../../services/roblox';
+import { describeError, getGroupInfo, getGroupMembership } from '../../services/roblox';
 import type { BotCommand } from '../../types/command';
 
 const command: BotCommand = {
@@ -24,11 +24,14 @@ const command: BotCommand = {
     const groupId = interaction.client.config.groupId;
 
     try {
-      const [rank, roleName, group] = await Promise.all([
-        getRankInGroup(groupId, user.id),
-        getRankName(groupId, user.id),
+      // 소속 정보를 한 번만 읽어 직급 번호·이름을 함께 씁니다. (요청 절반으로 줄임)
+      const [membership, group] = await Promise.all([
+        getGroupMembership(groupId, user.id),
         getGroupInfo(groupId).catch(() => null),
       ]);
+
+      const rank = membership?.rank ?? 0;
+      const roleName = membership?.role ?? 'Guest';
 
       const embed = new EmbedBuilder()
         .setTitle(`${user.name} 그룹 직급`)

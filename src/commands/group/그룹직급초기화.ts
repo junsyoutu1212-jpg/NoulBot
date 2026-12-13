@@ -3,7 +3,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { COLORS } from '../../lib/constants';
 import { ensureGuild, ensureStaff, respondError, resolveRobloxTarget } from '../../lib/guards';
 import { logEvent } from '../../services/logger';
-import { describeError, getGroupRoles, getRankInGroup, setRank } from '../../services/roblox';
+import { describeError, getGroupRoles, getRankInGroup, isDividerRole, setRank } from '../../services/roblox';
 import type { BotCommand } from '../../types/command';
 
 const command: BotCommand = {
@@ -29,9 +29,9 @@ const command: BotCommand = {
 
     try {
       const roles = await getGroupRoles(groupId);
-      // Guest(0) 를 제외한 가장 낮은 직급
+      // Guest(0) 와 구분선 역할을 제외한 가장 낮은 직급
       const lowest = roles
-        .filter((role) => role.rank > 0)
+        .filter((role) => role.rank > 0 && !isDividerRole(role.name))
         .sort((a, b) => a.rank - b.rank)[0];
 
       if (!lowest) {

@@ -3,6 +3,7 @@ import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { COLORS } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
 import { logEvent } from '../../services/logger';
+import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
 
 const command: BotCommand = {
@@ -32,6 +33,10 @@ const command: BotCommand = {
     }
 
     try {
+      // 로그 채널이 없으면 logEvent 는 저장만 하고 전송하지 않습니다.
+      // 안내 문구가 사실과 달라지지 않도록 채널 설정을 먼저 확인합니다.
+      const hasLogChannel = Boolean(store.getLogChannel(guildId, 'system'));
+
       await logEvent(interaction.client, guildId, 'system', {
         title: anonymous ? '📮 익명 건의' : '📮 건의',
         description: content,
@@ -49,9 +54,14 @@ const command: BotCommand = {
       await interaction.editReply({
         embeds: [
           new EmbedBuilder()
-            .setColor(COLORS.success)
+            .setColor(hasLogChannel ? COLORS.success : COLORS.warning)
             .setDescription(
-              `건의를 접수했습니다. (${anonymous ? '익명' : '실명'})\n관리진이 확인할 수 있도록 로그 채널에 기록했습니다.`,
+              [
+                `건의를 접수했습니다. (${anonymous ? '익명' : '실명'})`,
+                hasLogChannel
+                  ? '관리진이 확인할 수 있도록 로그 채널에 기록했습니다.'
+                  : '다만 시스템 로그 채널이 설정되지 않아 관리자 알림은 가지 않습니다. `/상세로그설정` 으로 채널을 지정해 주세요.',
+              ].join('\n'),
             ),
         ],
       });
