@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, afterEach, beforeEach, describe, test } from 'node:test';
-import { PermissionFlagsBits } from 'discord.js';
+import { Collection, PermissionFlagsBits } from 'discord.js';
 
 import { handleGuildMemberAdd } from '../../src/events/guildMemberAdd';
 import { handleGuildMemberUpdate } from '../../src/events/guildMemberUpdate';
@@ -11,6 +11,7 @@ import { resetTracking } from '../../src/services/security';
 import * as store from '../../src/services/store';
 import {
   createClient,
+  createEmoji,
   createGuild,
   createInteraction,
   createMember,
@@ -372,6 +373,119 @@ describe('messageCreate', () => {
 
     await handleMessage(client() as any, createMessage() as any);
     assert.equal(store.getWallet(GUILD, 'user-1').points, 1);
+  });
+
+  describe('자동 이모지 반응', () => {
+    const REACT_USER = '1024272755786518529';
+
+    function guildWithEmojis(...names: string[]) {
+      return createGuild({
+        id: GUILD,
+        emojis: names.map((name, index) => createEmoji(name, `emoji-id-${index}`)),
+      });
+    }
+
+    test('대상 사용자의 메시지에 emoji_10, emoji_11 을 순서대로 반응한다', async () => {
+      const guild = guildWithEmojis('emoji_10', 'emoji_11');
+      const client = createClient({ guild });
+      const message = createMessage({ authorId: REACT_USER, guild });
+
+      await handleMessage(client as any, message as any);
+
+      assert.deepEqual(message.reacts, [
+        '<:emoji_10:emoji-id-0>',
+        '<:emoji_11:emoji-id-1>',
+      ]);
+    });
+
+    test('캐시에 이모지가 없으면 길드 이모지를 새로 받아 찾는다', async () => {
+      const guild = createGuild({ id: GUILD });
+      const fetched = new Collection<string, any>([
+        ['emoji-id-0', createEmoji('emoji_10', 'emoji-id-0')],
+        ['emoji-id-1', createEmoji('emoji_11', 'emoji-id-1')],
+      ]);
+      let fetchCalls = 0;
+      guild.emojis.fetch = async () => {
+        fetchCalls += 1;
+        for (const [id, emoji] of fetched) guild.emojis.cache.set(id, emoji);
+        return guild.emojis.cache;
+      };
+
+      const client = createClient({ guild });
+      const message = createMessage({ authorId: REACT_USER, guild });
+
+      await handleMessage(client as any, message as any);
+
+      assert.equal(fetchCalls, 1);
+      assert.deepEqual(message.reacts, [
+        '<:emoji_10:emoji-id-0>',
+        '<:emoji_11:emoji-id-1>',
+      ]);
+    });
+
+    test('이모지가 없으면 그 이모지만 건너뛴다', async () => {
+      const guild = guildWithEmojis('emoji_10');
+      const client = createClient({ guild });
+      const message = createMessage({ authorId: REACT_USER, guild });
+
+      await handleMessage(client as any, message as any);
+
+      assert.deepEqual(message.reacts, ['<:emoji_10:emoji-id-0>']);
+    });
+
+    test('이모지 목록을 받는 데 실패해도 예외를 던지지 않는다', async () => {
+      const guild = createGuild({ id: GUILD });
+      guild.emojis.fetch = async () => {
+        throw new Error('권한 없음');
+      };
+      const client = createClient({ guild });
+      const message = createMessage({ authorId: REACT_USER, guild });
+
+      await assert.doesNotReject(() => handleMessage(client as any, message as any));
+      assert.deepEqual(message.reacts, []);
+    });
+
+    test('반응에 실패해도 봇이 죽지 않는다', async () => {
+      const guild = guildWithEmojis('emoji_10', 'emoji_11');
+      const client = createClient({ guild });
+      const message = createMessage({ authorId: REACT_USER, guild });
+      let attempts = 0;
+      message.react = async () => {
+        attempts += 1;
+        throw new Error('권한 없음');
+      };
+
+      await assert.doesNotReject(() => handleMessage(client as any, message as any));
+      assert.equal(attempts, 2);
+    });
+
+    test('다른 사용자와 봇의 메시지에는 반응하지 않는다', async () => {
+      const guild = guildWithEmojis('emoji_10', 'emoji_11');
+      const client = createClient({ guild });
+      const other = createMessage({ authorId: 'user-1', guild });
+      const bot = createMessage({ authorId: REACT_USER, authorBot: true, guild });
+
+      await handleMessage(client as any, other as any);
+      await handleMessage(client as any, bot as any);
+
+      assert.deepEqual(other.reacts, []);
+      assert.deepEqual(bot.reacts, []);
+    });
+
+    test('채팅 포인트가 꺼져 있어도 대상 사용자 메시지에는 반응한다', async () => {
+      const settings = store.getGuild(GUILD);
+      settings.antiAbuse.chatPointsEnabled = false;
+      store.save();
+
+      const guild = guildWithEmojis('emoji_10', 'emoji_11');
+      const client = createClient({ guild });
+      const message = createMessage({ authorId: REACT_USER, guild });
+
+      await handleMessage(client as any, message as any);
+
+      assert.equal(message.reacts.length, 2);
+      assert.equal(store.getWallet(GUILD, REACT_USER).points, 0);
+    });
   });
 });
 
