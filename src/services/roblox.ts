@@ -494,6 +494,8 @@ const INVENTORY_ASSET_TYPES = [8, 18, 19];
 interface RawInventoryItem {
   assetId?: number;
   assetName?: string;
+  /** API 버전에 따라 `name` 으로도 옵니다. */
+  name?: string;
 }
 
 export async function getInventorySummary(userId: number): Promise<InventorySummary> {
@@ -511,7 +513,7 @@ export async function getInventorySummary(userId: number): Promise<InventorySumm
         const id = Number(item.assetId ?? 0);
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        items.push({ id, name: String(item.assetName ?? '이름 없음'), type: 'asset' });
+        items.push({ id, name: String(item.assetName ?? item.name ?? '이름 없음'), type: 'asset' });
       }
     }
   } catch (error) {
@@ -626,7 +628,9 @@ export function findRole(roles: RobloxGroupRole[], query: string): RobloxGroupRo
   if (/^\d+$/.test(trimmed)) {
     const numeric = Number(trimmed);
     if (Number.isInteger(numeric) && numeric >= 0 && numeric <= 255) {
-      const byRank = roles.find((role) => role.rank === numeric);
+      const sameRank = roles.filter((role) => role.rank === numeric);
+      // 같은 번호의 역할이 둘일 수 있습니다(구분선 역할). 실제 직급을 먼저 고릅니다.
+      const byRank = sameRank.find((role) => !isDividerRole(role.name)) ?? sameRank[0];
       if (byRank) return byRank;
     }
   }
@@ -635,10 +639,26 @@ export function findRole(roles: RobloxGroupRole[], query: string): RobloxGroupRo
   return roles.find((role) => role.name.trim().toLowerCase() === lowered) ?? null;
 }
 
+/**
+ * `------[저위직]------` 처럼 이름이 구분선인 역할인지 확인합니다.
+ * 대괄호·기호를 걷어냈을 때 글자가 남지 않으면 구분선으로 봅니다.
+ */
+export function isDividerRole(name: string): boolean {
+  const trimmed = String(name ?? '').trim();
+  if (!trimmed) return false;
+  const withoutBrackets = trimmed.replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）/gu, '');
+  return !/[\p{L}\p{N}]/u.test(withoutBrackets);
+}
+
 /** 그룹에서의 소속 정보 (미가입이면 null) */
 async function findUserGroup(groupId: number, userId: number): Promise<UserGroup | null> {
   const groups = await getUserGroups(assertUserId(userId));
   return groups.find((group) => group.id === assertGroupId(groupId)) ?? null;
+}
+
+/** 한 번의 요청으로 직급 번호와 이름을 함께 읽습니다. (미가입이면 null) */
+export async function getGroupMembership(groupId: number, userId: number): Promise<UserGroup | null> {
+  return findUserGroup(groupId, userId);
 }
 
 export async function getRankInGroup(groupId: number, userId: number): Promise<number> {
@@ -845,24 +865,193 @@ export interface RoleMember {
   displayName: string;
 }
 
-/** 특정 직급(역할)에 속한 멤버 목록 */
+/** `groups/{id}/users` 응답 한 건 (중첩·평면 두 모양 모두 받습니다) */
+interface RawRoleMember {
+  userId?: number;
+  username?: string;
+  displayName?: string;
+  user?: { userId?: number; username?: string; displayName?: string } | null;
+  role?: { id?: number; name?: string; rank?: number } | null;
+}
+
+interface ParsedRoleMember extends RoleMember {
+  roleId: number;
+  roleRank: number;
+}
+
+/**
+ * 멤버 응답을 읽습니다.
+ *
+ * Roblox 는 `{ user: { userId, username, displayName }, role: { id, name, rank } }`
+ * 중첩 구조로 보냅니다. 예전 응답(평면 구조)도 함께 받아, 어느 쪽이 와도 이름이
+ * 비지 않게 합니다. (예전에는 평면 구조만 읽어 이름이 모두 비어 보였습니다.)
+ */
+function parseRoleMember(raw: RawRoleMember): ParsedRoleMember | null {
+  const user = raw?.user;
+  const userId = Number(user?.userId ?? raw?.userId ?? 0);
+  const username = String(user?.username ?? raw?.username ?? '').trim();
+  const displayName = String(user?.displayName ?? raw?.displayName ?? username).trim();
+
+  if (!Number.isSafeInteger(userId) || userId <= 0) return null;
+
+  return {
+    userId,
+    username: username || `사용자 ${userId}`,
+    displayName: displayName || username || `사용자 ${userId}`,
+    roleId: Number(raw?.role?.id ?? NaN),
+    roleRank: Number(raw?.role?.rank ?? NaN),
+  };
+}
+
+function toRoleMembers(entries: ParsedRoleMember[], limit: number): RoleMember[] {
+  const seen = new Set<number>();
+  const result: RoleMember[] = [];
+
+  for (const entry of entries) {
+    if (seen.has(entry.userId)) continue;
+    seen.add(entry.userId);
+    result.push({ userId: entry.userId, username: entry.username, displayName: entry.displayName });
+    if (result.length >= limit) break;
+  }
+
+  return result;
+}
+
+/** Open Cloud 멤버십 목록에서 한 직급의 멤버를 읽습니다. (API 키 필요) */
+async function cloudRoleMembers(
+  gid: number,
+  rid: number,
+  limit: number,
+): Promise<RoleMember[] | null> {
+  if (!process.env.ROBLOX_API_KEY?.trim()) return null;
+
+  const filter = `role == 'groups/${gid}/roles/${rid}'`;
+  const maxPageSize = Math.min(100, pageSize(limit, 50));
+
+  const payload = await requestJson<{
+    groupMemberships?: { user?: string; role?: string; state?: string }[];
+  }>(
+    `${CLOUD}/groups/${gid}/memberships?maxPageSize=${maxPageSize}&filter=${encodeURIComponent(filter)}`,
+    { apiKey: true },
+  );
+
+  const ids = (payload.groupMemberships ?? [])
+    .filter((entry) => String(entry.state ?? '').toUpperCase() !== 'JOIN_REQUEST')
+    .map((entry) => Number(String(entry.user ?? '').split('/').pop()))
+    .filter((id) => Number.isSafeInteger(id) && id > 0)
+    .slice(0, Math.max(1, Math.trunc(limit)));
+
+  if (!ids.length) return null;
+
+  const users = await getUsersByIds(ids);
+  return ids.map((id) => ({
+    userId: id,
+    username: users.get(id)?.name ?? `사용자 ${id}`,
+    displayName: users.get(id)?.displayName ?? users.get(id)?.name ?? `사용자 ${id}`,
+  }));
+}
+
+/**
+ * 공개 API 멤버 목록을 커서로 넘기며 직급이 일치하는 멤버만 모읍니다.
+ *
+ * 2026-12 기준 `roleId` 필터가 서버에서 무시되어, 응답에 들어 있는
+ * `role` 정보로 직접 걸러야 합니다. (페이지 상한을 두어 느려지지 않게 합니다.)
+ */
+async function scanRoleMembers(
+  gid: number,
+  rid: number,
+  rank: number | undefined,
+  limit: number,
+  maxPages: number,
+): Promise<{ members: RoleMember[]; complete: boolean }> {
+  const collected: ParsedRoleMember[] = [];
+  let byRankFallback: ParsedRoleMember[] = [];
+  let cursor: string | null = null;
+  let complete = true;
+  for (let page = 0; page < maxPages; page += 1) {
+    const query: string = `${GROUPS}/v1/groups/${gid}/users?limit=100&sortOrder=Asc${
+      cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+    }`;
+    const payload: { data?: RawRoleMember[]; nextPageCursor?: string | null } = await requestJson(query);
+
+    for (const raw of arrayData<RawRoleMember>(payload)) {
+      const parsed = parseRoleMember(raw);
+      if (!parsed) continue;
+      if (Number.isFinite(parsed.roleId) && parsed.roleId === rid) collected.push(parsed);
+      else if (rank !== undefined && parsed.roleRank === rank) byRankFallback.push(parsed);
+    }
+
+    if (collected.length >= limit) {
+      complete = false;
+      break;
+    }
+
+    cursor = payload.nextPageCursor ?? null;
+    if (!cursor) break;
+    if (page === maxPages - 1) complete = false;
+  }
+
+  // 역할 ID 로 하나도 못 찾았고 직급 번호가 일치하는 멤버가 있으면 그쪽을 씁니다.
+  // (그룹 개편 후 역할 ID 가 달라졌을 때를 위한 안전장치)
+  const chosen = collected.length ? collected : byRankFallback;
+
+  return { members: toRoleMembers(chosen, limit), complete };
+}
+
+/**
+ * 특정 직급(역할)에 속한 멤버 목록.
+ *
+ * 1) 공개 API 의 `roleId` 필터가 실제로 동작하면 그대로 사용 (가장 빠름)
+ * 2) Open Cloud 멤버십 필터 (API 키가 있을 때, 정확함)
+ * 3) 공개 API 를 커서로 넘기며 role 정보로 직접 필터링
+ */
+export async function listRoleMembers(
+  groupId: number,
+  roleId: number,
+  limit = 20,
+  roleRank?: number,
+): Promise<{ members: RoleMember[]; complete: boolean }> {
+  const gid = assertGroupId(groupId);
+  const rid = assertRoleId(roleId);
+  const count = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
+  const rank = Number.isFinite(roleRank) ? Math.trunc(roleRank as number) : undefined;
+
+  // 1) 서버가 roleId 필터를 지켜 주는지 먼저 확인합니다.
+  try {
+    const payload = await requestJson<{ data?: RawRoleMember[] }>(
+      `${GROUPS}/v1/groups/${gid}/users?roleId=${rid}&limit=${pageSize(count)}&sortOrder=Asc`,
+    );
+    const parsed = arrayData(payload)
+      .map(parseRoleMember)
+      .filter((entry): entry is ParsedRoleMember => Boolean(entry));
+
+    const filterHonored = parsed.length > 0 && parsed.every((entry) => entry.roleId === rid);
+    if (filterHonored) return { members: toRoleMembers(parsed, count), complete: parsed.length < count };
+  } catch {
+    // 아래 단계로 넘어갑니다.
+  }
+
+  // 2) Open Cloud 필터
+  try {
+    const cloud = await cloudRoleMembers(gid, rid, count);
+    if (cloud?.length) return { members: cloud, complete: cloud.length < count };
+  } catch {
+    // 아래 단계로 넘어갑니다.
+  }
+
+  // 3) 직접 스캔 (4,000명 규모 그룹에서도 15페이지 = 1,500명까지 확인)
+  return scanRoleMembers(gid, rid, rank, count, 15);
+}
+
+/** 특정 직급(역할)에 속한 멤버 목록 (간단 버전) */
 export async function getRoleMembers(
   groupId: number,
   roleId: number,
   limit = 20,
+  roleRank?: number,
 ): Promise<RoleMember[]> {
-  const gid = assertGroupId(groupId);
-  const rid = assertRoleId(roleId);
-
-  const payload = await requestJson<{
-    data?: { userId?: number; username?: string; displayName?: string }[];
-  }>(`${GROUPS}/v1/groups/${gid}/users?roleId=${rid}&limit=${pageSize(limit)}&sortOrder=Asc`);
-
-  return arrayData(payload).map((player) => ({
-    userId: Number(player.userId ?? 0),
-    username: String(player.username ?? ''),
-    displayName: String(player.displayName ?? player.username ?? ''),
-  }));
+  const result = await listRoleMembers(groupId, roleId, limit, roleRank);
+  return result.members;
 }
 
 export async function searchGroups(

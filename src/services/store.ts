@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { CommandCategory } from '../types/command';
-import { addDaysToKey, MAX_POINTS, todayKey } from '../lib/constants';
+import { addDaysToKey, MAX_POINTS, todayKey, weekKey } from '../lib/constants';
 
 /**
  * NoulBot 영구 저장소
@@ -109,6 +109,10 @@ export interface GuildSettings {
   anniversary?: { month: number; day: number; year?: number };
   /** 서버 전용 상점 아이템 */
   shop: Record<string, ShopItem>;
+  /** 부대명언 */
+  quotes: QuoteEntry[];
+  /** 비상 잠금 (`/보안잠금`) */
+  lockdown: LockdownState;
 }
 
 export interface ShopItem {
@@ -124,6 +128,32 @@ export interface ShopItem {
   roleId?: string;
 }
 
+/** 하루 단위 활동 기록 (일일 미션·송금 한도) */
+export interface DailyStats {
+  /** YYYY-MM-DD */
+  date: string;
+  messages: number;
+  games: number;
+  checkIn: boolean;
+  /** 오늘 받은 미션 보상 ID */
+  claimed: string[];
+  /** 오늘 보낸 송금 (포인트) */
+  sent: number;
+  /** 오늘 받은 송금 (포인트) */
+  received: number;
+}
+
+/** 주 단위 활동 기록 (활동왕 순위) */
+export interface WeeklyStats {
+  /** YYYY-Www */
+  key: string;
+  messages: number;
+  games: number;
+  checkIns: number;
+  /** 이번 주에 번 포인트 */
+  earned: number;
+}
+
 export interface Wallet {
   userId: string;
   points: number;
@@ -136,6 +166,30 @@ export interface Wallet {
   inventory: Record<string, number>;
   titles: string[];
   equippedTitle?: string;
+  /** 활동 경험치 (레벨 계산용) */
+  xp: number;
+  /** 평생 획득 포인트 (통계용) */
+  totalEarned: number;
+  /** 낚시 도감: 수집품 ID -> 개수 */
+  collection: Record<string, number>;
+  /** 쿨타임: 기능 이름 -> 마지막 사용 시각(ms) */
+  cooldowns: Record<string, number>;
+  daily: DailyStats;
+  weekly: WeeklyStats;
+}
+
+export interface QuoteEntry {
+  id: number;
+  userId: string;
+  text: string;
+  at: string;
+}
+
+export interface LockdownState {
+  active: boolean;
+  at?: string;
+  by?: string;
+  reason?: string;
 }
 
 export interface RaidState {
@@ -604,6 +658,8 @@ function defaultGuild(): GuildSettings {
     },
     blockAltAccounts: true,
     shop: {},
+    quotes: [],
+    lockdown: { active: false },
   };
 }
 
@@ -625,6 +681,8 @@ export function getGuild(guildId: string): GuildSettings {
     if (!isRecord(stored.commandPermissions)) stored.commandPermissions = {};
     if (!isRecord(stored.lockedRoles)) stored.lockedRoles = {};
     if (!isRecord(stored.shop)) stored.shop = {};
+    if (!Array.isArray(stored.quotes)) stored.quotes = [];
+    if (!isRecord(stored.lockdown)) stored.lockdown = { active: false };
 
     const antiAbuse = isRecord(stored.antiAbuse) ? stored.antiAbuse : {};
     stored.antiAbuse = { ...defaults.antiAbuse, ...(antiAbuse as Partial<AntiAbuseConfig>) };
@@ -733,9 +791,32 @@ function normalizeWallet(raw: Partial<Wallet>, userId: string): Wallet {
     }
   }
 
+  const collection: Record<string, number> = {};
+  if (isRecord(raw.collection)) {
+    for (const [itemId, count] of Object.entries(raw.collection)) {
+      const value = toInteger(count);
+      if (value !== null && value > 0) collection[itemId] = value;
+    }
+  }
+
+  const cooldowns: Record<string, number> = {};
+  if (isRecord(raw.cooldowns)) {
+    for (const [key, value] of Object.entries(raw.cooldowns)) {
+      const at = toInteger(value);
+      if (at !== null && at > 0) cooldowns[key] = at;
+    }
+  }
+
   const titles = Array.isArray(raw.titles)
     ? [...new Set(raw.titles.filter((title): title is string => typeof title === 'string' && Boolean(title)))]
     : [];
+
+  const today = todayKey();
+  const week = weekKey();
+  const rawDaily: Record<string, unknown> = isRecord(raw.daily) ? raw.daily : {};
+  const rawWeekly: Record<string, unknown> = isRecord(raw.weekly) ? raw.weekly : {};
+  const sameDay = rawDaily.date === today;
+  const sameWeek = rawWeekly.key === week;
 
   return {
     ...raw,
@@ -748,6 +829,26 @@ function normalizeWallet(raw: Partial<Wallet>, userId: string): Wallet {
     inventory,
     titles,
     equippedTitle: typeof raw.equippedTitle === 'string' ? raw.equippedTitle : undefined,
+    xp: clampPoints(toInteger(raw.xp) ?? 0),
+    totalEarned: clampPoints(toInteger(raw.totalEarned) ?? 0),
+    collection,
+    cooldowns,
+    daily: {
+      date: today,
+      messages: sameDay ? Math.max(0, toInteger(rawDaily.messages) ?? 0) : 0,
+      games: sameDay ? Math.max(0, toInteger(rawDaily.games) ?? 0) : 0,
+      checkIn: sameDay ? Boolean(rawDaily.checkIn) : false,
+      claimed: sameDay && Array.isArray(rawDaily.claimed) ? rawDaily.claimed.filter((id): id is string => typeof id === 'string') : [],
+      sent: sameDay ? Math.max(0, toInteger(rawDaily.sent) ?? 0) : 0,
+      received: sameDay ? Math.max(0, toInteger(rawDaily.received) ?? 0) : 0,
+    },
+    weekly: {
+      key: week,
+      messages: sameWeek ? Math.max(0, toInteger(rawWeekly.messages) ?? 0) : 0,
+      games: sameWeek ? Math.max(0, toInteger(rawWeekly.games) ?? 0) : 0,
+      checkIns: sameWeek ? Math.max(0, toInteger(rawWeekly.checkIns) ?? 0) : 0,
+      earned: sameWeek ? Math.max(0, toInteger(rawWeekly.earned) ?? 0) : 0,
+    },
   };
 }
 
@@ -780,8 +881,116 @@ export function addPoints(guildId: string, userId: string, amount: number): Wall
   if (delta === null || delta <= 0) return wallet;
 
   wallet.points = clampPoints(wallet.points + delta);
+  wallet.totalEarned = clampPoints(wallet.totalEarned + delta);
+  wallet.weekly.earned = clampPoints(wallet.weekly.earned + delta);
   saveWallet(wallet, guildId);
   return wallet;
+}
+
+/** 경험치를 더합니다. (레벨·활동 기록용) */
+export function addXp(guildId: string, userId: string, amount: number): Wallet {
+  const wallet = getWallet(guildId, userId);
+  const delta = toStrictInteger(amount);
+  if (delta === null || delta <= 0) return wallet;
+
+  wallet.xp = clampPoints(wallet.xp + delta);
+  saveWallet(wallet, guildId);
+  return wallet;
+}
+
+/** 메시지 활동 기록 (메시지 수·일간/주간·경험치) */
+export function recordMessage(guildId: string, userId: string): Wallet {
+  const wallet = getWallet(guildId, userId);
+  wallet.messages += 1;
+  wallet.daily.messages += 1;
+  wallet.weekly.messages += 1;
+  wallet.xp = clampPoints(wallet.xp + 1);
+  wallet.lastMessageAt = Date.now();
+  saveWallet(wallet, guildId);
+  return wallet;
+}
+
+/** 미니게임 참여 기록 */
+export function recordGame(guildId: string, userId: string): Wallet {
+  const wallet = getWallet(guildId, userId);
+  wallet.daily.games += 1;
+  wallet.weekly.games += 1;
+  wallet.xp = clampPoints(wallet.xp + 5);
+  saveWallet(wallet, guildId);
+  return wallet;
+}
+
+/** 송금 기록 (하루 송금 한도 검사용) */
+export function recordTransfer(guildId: string, fromId: string, toId: string, amount: number): void {
+  const delta = toStrictInteger(amount);
+  if (delta === null || delta <= 0) return;
+
+  const from = getWallet(guildId, fromId);
+  from.daily.sent += delta;
+  saveWallet(from, guildId);
+
+  const to = getWallet(guildId, toId);
+  to.daily.received += delta;
+  saveWallet(to, guildId);
+}
+
+/** 오늘의 활동 기록 (날짜가 바뀌면 초기화된 상태로 돌려줍니다) */
+export function getDaily(guildId: string, userId: string): DailyStats {
+  return getWallet(guildId, userId).daily;
+}
+
+/** 이번 주 활동 기록 */
+export function getWeekly(guildId: string, userId: string): WeeklyStats {
+  return getWallet(guildId, userId).weekly;
+}
+
+/** 쿨타임이 끝나기까지 남은 시간(ms). 사용 가능하면 0. */
+export function cooldownLeft(guildId: string, userId: string, key: string, cooldownMs: number): number {
+  const wallet = getWallet(guildId, userId);
+  const last = wallet.cooldowns[key] ?? 0;
+  const now = Date.now();
+  if (!Number.isFinite(last) || last <= 0 || last > now) return 0; // 시계가 거꾸로 가도 막지 않습니다.
+  return Math.max(0, last + cooldownMs - now);
+}
+
+/** 쿨타임을 지금 시각으로 기록합니다. */
+export function touchCooldown(guildId: string, userId: string, key: string): void {
+  const wallet = getWallet(guildId, userId);
+  wallet.cooldowns[key] = Date.now();
+  saveWallet(wallet, guildId);
+}
+
+/** 수집품을 도감에 더합니다. (새로 얻은 것인지 함께 돌려줍니다) */
+export function addCollectible(
+  guildId: string,
+  userId: string,
+  itemId: string,
+  count = 1,
+): { isNew: boolean; total: number } {
+  const wallet = getWallet(guildId, userId);
+  const amount = Math.max(1, toInteger(count) ?? 1);
+  const isNew = !wallet.collection[itemId];
+
+  wallet.collection[itemId] = clampPoints((wallet.collection[itemId] ?? 0) + amount);
+  saveWallet(wallet, guildId);
+
+  return { isNew, total: wallet.collection[itemId] };
+}
+
+/** 오늘의 미션 보상을 받습니다. (이미 받았으면 false) */
+export function claimMissionReward(
+  guildId: string,
+  userId: string,
+  missionId: string,
+  reward: number,
+): { ok: boolean; wallet: Wallet } {
+  const wallet = getWallet(guildId, userId);
+  if (wallet.daily.claimed.includes(missionId)) return { ok: false, wallet };
+
+  wallet.daily.claimed.push(missionId);
+  saveWallet(wallet, guildId);
+
+  return { ok: true, wallet: addPoints(guildId, userId, reward) };
 }
 
 /**
@@ -842,6 +1051,16 @@ export function getTopWallets(guildId: string, limit = 10): Wallet[] {
     .slice(0, count);
 }
 
+/** 서버의 모든 지갑 (순위 계산용, 상한 5,000개) */
+export function listWallets(guildId: string, limit = 5_000): Wallet[] {
+  const count = Math.min(5_000, Math.max(1, toInteger(limit) ?? 5_000));
+
+  return Object.entries(db().wallets)
+    .filter(([key]) => key.startsWith(`${guildId}:`))
+    .map(([, wallet]) => normalizeWallet(wallet, wallet.userId))
+    .slice(0, count);
+}
+
 /**
  * 출석 체크. 하루에 한 번만 보상하고, 연속 출석일수에 따라 50~150P 를 줍니다.
  * 이미 출석했다면 reward 0 을 돌려줍니다.
@@ -860,6 +1079,11 @@ export function checkIn(guildId: string, userId: string): { wallet: Wallet; rewa
 
   const reward = 50 + Math.min(wallet.streak, 10) * 10;
   wallet.points = clampPoints(wallet.points + reward);
+  wallet.totalEarned = clampPoints(wallet.totalEarned + reward);
+  wallet.weekly.earned = clampPoints(wallet.weekly.earned + reward);
+  wallet.weekly.checkIns += 1;
+  wallet.daily.checkIn = true;
+  wallet.xp = clampPoints(wallet.xp + 25);
   saveWallet(wallet, guildId);
 
   return { wallet, reward, streak: wallet.streak };
@@ -985,4 +1209,76 @@ export function setRaid(guildId: string, state: RaidState): void {
     ...(level !== null && level >= 0 && level <= 4 ? { previousVerificationLevel: level } : {}),
   };
   save();
+}
+
+/* ------------------------------------------------------------- 부대명언 */
+
+const MAX_QUOTES = 200;
+const MAX_QUOTE_LENGTH = 200;
+
+/** 부대명언을 추가합니다. (같은 내용은 다시 넣지 않고 기존 것을 돌려줍니다) */
+export function addQuote(
+  guildId: string,
+  entry: { userId: string; text: string },
+): { entry: QuoteEntry; created: boolean } {
+  const settings = getGuild(guildId);
+  const text = String(entry.text ?? '').trim().slice(0, MAX_QUOTE_LENGTH);
+
+  if (!text) throw new TypeError('addQuote: 문구가 비어 있습니다.');
+
+  const existing = settings.quotes.find((quote) => quote.text === text);
+  if (existing) return { entry: existing, created: false };
+
+  const quote: QuoteEntry = {
+    id: settings.quotes.reduce((max, item) => Math.max(max, toInteger(item.id) ?? 0), 0) + 1,
+    userId: String(entry.userId ?? '').trim() || '알 수 없음',
+    text,
+    at: new Date().toISOString(),
+  };
+
+  settings.quotes.push(quote);
+  // 오래된 명언부터 버립니다. (512MB 환경에서 저장 파일이 무한히 커지지 않게)
+  if (settings.quotes.length > MAX_QUOTES) {
+    settings.quotes.splice(0, settings.quotes.length - MAX_QUOTES);
+  }
+  save();
+
+  return { entry: quote, created: true };
+}
+
+export function listQuotes(guildId: string): QuoteEntry[] {
+  return [...getGuild(guildId).quotes];
+}
+
+/* --------------------------------------------------------------- 비상 잠금 */
+
+/** 비상 잠금 상태 */
+export function getLockdown(guildId: string): LockdownState {
+  const state = getGuild(guildId).lockdown;
+  return {
+    active: Boolean(state?.active),
+    ...(state?.at ? { at: state.at } : {}),
+    ...(state?.by ? { by: state.by } : {}),
+    ...(state?.reason ? { reason: state.reason } : {}),
+  };
+}
+
+/** 비상 잠금을 켜거나 끕니다. */
+export function setLockdown(
+  guildId: string,
+  state: { active: boolean; by?: string; reason?: string },
+): LockdownState {
+  const settings = getGuild(guildId);
+
+  settings.lockdown = state.active
+    ? {
+        active: true,
+        at: new Date().toISOString(),
+        ...(state.by ? { by: state.by } : {}),
+        ...(state.reason ? { reason: String(state.reason).slice(0, 200) } : {}),
+      }
+    : { active: false };
+
+  save();
+  return getLockdown(guildId);
 }

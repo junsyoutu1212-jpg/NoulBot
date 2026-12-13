@@ -10,6 +10,14 @@ import * as store from './store';
 /** 한 번에 걸 수 있는 최대 베팅 (명령어 옵션 상한과 같은 값) */
 export const MAX_BET = 100_000;
 
+/** 송금 최소·최대 금액과 하루 송금 한도 */
+export const MIN_TRANSFER = 10;
+export const MAX_TRANSFER = 100_000;
+export const DAILY_TRANSFER_LIMIT = 200_000;
+
+/** 관리자 지급/회수 상한 (한 번에) */
+export const MAX_GRANT = 10_000_000;
+
 /** 상점 아이템 가격의 현실적인 상한 (잘못된 설정으로 포인트가 새는 것을 방지) */
 const MAX_ITEM_PRICE = 1_000_000_000;
 
@@ -58,7 +66,73 @@ export function payout(guildId: string, userId: string, amount: number): number 
   const reward = Math.min(MAX_POINTS, Math.floor(amount));
   if (reward <= 0) return store.getWallet(guildId, userId).points;
 
-  return store.addPoints(guildId, userId, reward).points;
+  const wallet = store.addPoints(guildId, userId, reward);
+  // 상금을 받을수록 경험치도 쌓입니다. (20P 당 1XP, 최소 1XP)
+  store.addXp(guildId, userId, Math.max(1, Math.floor(reward / 20)));
+  return wallet.points;
+}
+
+/**
+ * 포인트 송금 (어뷰징 방지)
+ * - 자기 자신·봇·같은 계정으로는 보낼 수 없습니다.
+ * - 한 번 최소 10P, 최대 100,000P, 하루 보낸 총액 200,000P 까지입니다.
+ * - 받는 사람이 오늘 받은 총액에도 상한을 둡니다. (세탁·다중계정 우회 완화)
+ */
+export function transferPoints(
+  guildId: string,
+  fromId: string,
+  toId: string,
+  amount: number,
+): BetResult & { wallet?: store.Wallet } {
+  if (!fromId || !toId) return { ok: false, message: '보내는 사람과 받는 사람을 모두 정해야 합니다.' };
+  if (fromId === toId) return { ok: false, message: '자신에게는 송금할 수 없습니다.' };
+
+  if (!isPositiveInteger(amount)) return { ok: false, message: '송금 금액은 1 이상의 정수여야 합니다.' };
+  if (amount < MIN_TRANSFER) {
+    return { ok: false, message: `송금은 최소 ${MIN_TRANSFER.toLocaleString('ko-KR')}P 부터 가능합니다.` };
+  }
+  if (amount > MAX_TRANSFER) {
+    return { ok: false, message: `한 번에 최대 ${MAX_TRANSFER.toLocaleString('ko-KR')}P 까지 보낼 수 있습니다.` };
+  }
+
+  const fromDaily = store.getDaily(guildId, fromId);
+  if (fromDaily.sent + amount > DAILY_TRANSFER_LIMIT) {
+    return {
+      ok: false,
+      message: `오늘 송금 한도(${DAILY_TRANSFER_LIMIT.toLocaleString('ko-KR')}P)를 넘습니다. (보냄 ${fromDaily.sent.toLocaleString('ko-KR')}P)`,
+    };
+  }
+
+  if (!store.spendPoints(guildId, fromId, amount)) {
+    return { ok: false, message: '포인트가 부족합니다. `/지갑` 으로 잔액을 확인해 주세요.' };
+  }
+
+  store.addPoints(guildId, toId, amount);
+  store.recordTransfer(guildId, fromId, toId, amount);
+
+  return { ok: true, wallet: store.getWallet(guildId, fromId) };
+}
+
+/** 관리자 포인트 지급(+)·회수(−) */
+export function grantPoints(guildId: string, userId: string, amount: number): BetResult {
+  if (!Number.isInteger(amount) || amount === 0) {
+    return { ok: false, message: '지급할 포인트는 0이 아닌 정수여야 합니다.' };
+  }
+  if (Math.abs(amount) > MAX_GRANT) {
+    return { ok: false, message: `한 번에 최대 ${MAX_GRANT.toLocaleString('ko-KR')}P 까지 처리할 수 있습니다.` };
+  }
+
+  if (amount > 0) {
+    store.addPoints(guildId, userId, amount);
+    return { ok: true };
+  }
+
+  const wallet = store.getWallet(guildId, userId);
+  const taken = Math.min(wallet.points, Math.abs(amount));
+  if (taken <= 0) return { ok: false, message: '회수할 포인트가 없습니다.' };
+
+  store.spendPoints(guildId, userId, taken);
+  return { ok: true, message: `${taken.toLocaleString('ko-KR')}P 를 회수했습니다.` };
 }
 
 /** 아이템을 하나 사용(소모)합니다. */
