@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS } from '../../lib/constants';
+import { COLORS, truncate } from '../../lib/constants';
 import { ensureGuild, respondError } from '../../lib/guards';
 import type { BotCommand } from '../../types/command';
 
@@ -46,7 +46,7 @@ const command: BotCommand = {
     const embed = new EmbedBuilder()
       .setTitle('🎉 추첨 결과')
       .setColor(COLORS.fun)
-      .setDescription(winners.map((winner, index) => `${index + 1}. **${winner}**`).join('\n'))
+      .setDescription(truncate(winners.map((winner, index) => `${index + 1}. **${winner}**`).join('\n'), 4000))
       .setFooter({ text: `후보 ${pool.length}명 중 ${count}명` });
 
     await interaction.editReply({ embeds: [embed] });

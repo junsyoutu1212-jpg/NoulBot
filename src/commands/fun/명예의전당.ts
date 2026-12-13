@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS, formatNumber } from '../../lib/constants';
+import { COLORS, formatNumber, truncate } from '../../lib/constants';
 import { ensureGuild } from '../../lib/guards';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
@@ -23,6 +23,7 @@ const command: BotCommand = {
       .setTitle('🏆 명예의 전당')
       .setColor(COLORS.economy)
       .setDescription(
+        truncate(
         top.length
           ? top
               .map((wallet, index) => {
@@ -34,6 +35,8 @@ const command: BotCommand = {
               })
               .join('\n')
           : '아직 포인트를 모은 멤버가 없습니다. `/출석체크` 로 시작해 보세요!',
+        4000,
+        ),
       )
       .setFooter({ text: '채팅·출석·게임으로 포인트를 모을 수 있습니다.' });
 

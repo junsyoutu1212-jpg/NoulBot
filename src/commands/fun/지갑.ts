@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS, formatNumber } from '../../lib/constants';
+import { COLORS, formatNumber, truncate } from '../../lib/constants';
 import { ensureGuild } from '../../lib/guards';
 import * as store from '../../services/store';
 import type { BotCommand } from '../../types/command';
@@ -37,7 +37,7 @@ const command: BotCommand = {
         },
         {
           name: '가방',
-          value: items.length ? items.map(([id, count]) => `${id} ×${count}`).join(', ') : '비어 있음',
+          value: items.length ? truncate(items.map(([id, count]) => `${id} ×${count}`).join(', ')) : '비어 있음',
           inline: true,
         },
       )
