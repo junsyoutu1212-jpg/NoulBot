@@ -1,52 +1,61 @@
-import type { Client, GuildEmoji, Message } from 'discord.js';
+import type { Client, Message } from 'discord.js';
+// 자동 이모지 반응을 다시 켤 때 함께 되살릴 타입 import 입니다.
+// import type { GuildEmoji } from 'discord.js';
 
 import { COLORS } from '../lib/constants';
 import { logEvent } from '../services/logger';
 import { checkMessage } from '../services/security';
 import * as store from '../services/store';
 
-/** 자동 이모지 반응을 붙일 사용자 (지정된 한 명만) */
-export const AUTO_REACT_USER_ID = '1024272755786518529';
+/* ============================================================
+ * [비활성화 2026-12-14] 지정 사용자 자동 이모지 반응
+ * 요청에 따라 아래 로직과 handleMessage 안의 호출부를 주석 처리했습니다.
+ * 다시 켜려면 아래 블록, 호출부, 맨 위의 GuildEmoji 타입 import 주석을
+ * 모두 해제하면 됩니다.
+ * ============================================================ */
 
-/** 위 사용자의 메시지에 순서대로 붙일 길드 커스텀 이모지 이름 */
-export const AUTO_REACT_EMOJI_NAMES = ['emoji_10', 'emoji_11'] as const;
-
-/**
- * 길드 커스텀 이모지를 이름으로 찾습니다.
- * - 먼저 캐시에서 찾고, 없으면 길드 이모지 목록을 새로 받아 다시 찾습니다.
- * - 없는 이모지·권한 부족 등으로 실패하면 null 을 돌려줍니다.
- */
-async function findGuildEmoji(message: Message, name: string): Promise<GuildEmoji | null> {
-  const guild = message.guild;
-  if (!guild) return null;
-
-  const cached = guild.emojis.cache.find((emoji) => emoji.name === name);
-  if (cached) return cached;
-
-  try {
-    const fetched = await guild.emojis.fetch();
-    return fetched.find((emoji) => emoji.name === name) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 지정 사용자의 메시지에 emoji_10, emoji_11 을 순서대로 반응합니다.
- * - 이모지가 없거나 반응 권한이 없어도 봇이 죽지 않도록 조용히 넘어갑니다.
- */
-async function autoReact(message: Message): Promise<void> {
-  for (const name of AUTO_REACT_EMOJI_NAMES) {
-    const emoji = await findGuildEmoji(message, name);
-    if (!emoji) continue;
-
-    try {
-      await message.react(emoji);
-    } catch {
-      // 권한 부족·메시지 삭제·이모지 삭제 등으로 실패해도 무시합니다.
-    }
-  }
-}
+// /** 자동 이모지 반응을 붙일 사용자 (지정된 한 명만) */
+// export const AUTO_REACT_USER_ID = '1024272755786518529';
+//
+// /** 위 사용자의 메시지에 순서대로 붙일 길드 커스텀 이모지 이름 */
+// export const AUTO_REACT_EMOJI_NAMES = ['emoji_10', 'emoji_11'] as const;
+//
+// /**
+//  * 길드 커스텀 이모지를 이름으로 찾습니다.
+//  * - 먼저 캐시에서 찾고, 없으면 길드 이모지 목록을 새로 받아 다시 찾습니다.
+//  * - 없는 이모지·권한 부족 등으로 실패하면 null 을 돌려줍니다.
+//  */
+// async function findGuildEmoji(message: Message, name: string): Promise<GuildEmoji | null> {
+//   const guild = message.guild;
+//   if (!guild) return null;
+//
+//   const cached = guild.emojis.cache.find((emoji) => emoji.name === name);
+//   if (cached) return cached;
+//
+//   try {
+//     const fetched = await guild.emojis.fetch();
+//     return fetched.find((emoji) => emoji.name === name) ?? null;
+//   } catch {
+//     return null;
+//   }
+// }
+//
+// /**
+//  * 지정 사용자의 메시지에 emoji_10, emoji_11 을 순서대로 반응합니다.
+//  * - 이모지가 없거나 반응 권한이 없어도 봇이 죽지 않도록 조용히 넘어갑니다.
+//  */
+// async function autoReact(message: Message): Promise<void> {
+//   for (const name of AUTO_REACT_EMOJI_NAMES) {
+//     const emoji = await findGuildEmoji(message, name);
+//     if (!emoji) continue;
+//
+//     try {
+//       await message.react(emoji);
+//     } catch {
+//       // 권한 부족·메시지 삭제·이모지 삭제 등으로 실패해도 무시합니다.
+//     }
+//   }
+// }
 
 /**
  * 채팅 포인트 자동 적립
@@ -56,10 +65,10 @@ async function autoReact(message: Message): Promise<void> {
 export async function handleMessage(client: Client, message: Message): Promise<void> {
   if (!message.inGuild() || message.author.bot || message.system) return;
 
-  // 지정 사용자의 메시지에는 포인트 설정과 상관없이 자동 이모지 반응을 붙입니다.
-  if (message.author.id === AUTO_REACT_USER_ID) {
-    await autoReact(message);
-  }
+  // [비활성화 2026-12-14] 지정 사용자의 메시지에는 포인트 설정과 상관없이 자동 이모지 반응을 붙입니다.
+  // if (message.author.id === AUTO_REACT_USER_ID) {
+  //   await autoReact(message);
+  // }
 
   const guildId = message.guildId;
   const settings = store.getGuild(guildId);
