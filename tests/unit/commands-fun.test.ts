@@ -248,38 +248,69 @@ describe('베팅 게임', () => {
   });
 
   test('/블랙잭 은 스탠드로 정산한다', async () => {
-    store.addPoints(GUILD, USER, 1000);
-    const interaction = createInteraction({ values: { 베팅: 100 } });
+    // 첫 두 장이 블랙잭이면 버튼 없이 바로 정산되므로, 그런 판은 건너뜁니다.
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      store.saveNow();
+      fs.rmSync(dataFilePath(dataDir), { force: true });
+      store.reloadFromDisk();
+      store.addPoints(GUILD, USER, 1000);
 
-    await 블랙잭.execute(interaction);
-    await interaction.collector.emit('collect', createButton('bj_stand', USER));
-    await interaction.collector.stopPromise;
+      const interaction = createInteraction({ values: { 베팅: 100 } });
+      await 블랙잭.execute(interaction);
+      if (interaction.collector.listenerCount('collect') === 0) continue;
 
-    const points = store.getWallet(GUILD, USER).points;
-    assert.ok([900, 1000, 1100, 1150].includes(points), `정산 결과 ${points}`);
+      await interaction.collector.emit('collect', createButton('bj_stand', USER));
+      await interaction.collector.stopPromise;
+
+      const points = store.getWallet(GUILD, USER).points;
+      assert.ok([900, 1000, 1100, 1150].includes(points), `정산 결과 ${points}`);
+      return;
+    }
+
+    assert.fail('버튼으로 진행하는 판을 만들지 못했습니다');
   });
 
   test('/블랙잭 은 시간이 끝나면 베팅을 돌려준다', async () => {
-    store.addPoints(GUILD, USER, 1000);
-    const interaction = createInteraction({ values: { 베팅: 100 } });
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      store.saveNow();
+      fs.rmSync(dataFilePath(dataDir), { force: true });
+      store.reloadFromDisk();
+      store.addPoints(GUILD, USER, 1000);
 
-    await 블랙잭.execute(interaction);
-    await interaction.collector.stop('time');
-    await interaction.collector.stopPromise;
+      const interaction = createInteraction({ values: { 베팅: 100 } });
+      await 블랙잭.execute(interaction);
+      if (interaction.collector.listenerCount('collect') === 0) continue;
 
-    assert.equal(store.getWallet(GUILD, USER).points, 1000);
+      await interaction.collector.stop('time');
+      await interaction.collector.stopPromise;
+
+      assert.equal(store.getWallet(GUILD, USER).points, 1000);
+      return;
+    }
+
+    assert.fail('버튼으로 진행하는 판을 만들지 못했습니다');
   });
 
   test('/블랙잭 은 다른 사람의 버튼을 거부한다', async () => {
-    store.addPoints(GUILD, USER, 1000);
-    const interaction = createInteraction({ values: { 베팅: 100 } });
-    await 블랙잭.execute(interaction);
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      store.saveNow();
+      fs.rmSync(dataFilePath(dataDir), { force: true });
+      store.reloadFromDisk();
+      store.addPoints(GUILD, USER, 1000);
 
-    const outsider = createButton('bj_hit', 'other');
-    await interaction.collector.emit('collect', outsider);
+      const interaction = createInteraction({ values: { 베팅: 100 } });
+      await 블랙잭.execute(interaction);
+      if (interaction.collector.listenerCount('collect') === 0) continue;
 
-    assert.equal(outsider.replies.length, 1);
-    assert.match(outsider.replies[0].content, /명령을 실행한 사람만/);
+      const outsider = createButton('bj_hit', 'other');
+      await interaction.collector.emit('collect', outsider);
+
+      assert.equal(outsider.replies.length, 1);
+      assert.match(outsider.replies[0].content, /명령을 실행한 사람만/);
+      return;
+    }
+
+    assert.fail('버튼으로 진행하는 판을 만들지 못했습니다');
   });
 
   test('/블랙잭 은 포인트 부족을 안내', async () => {
