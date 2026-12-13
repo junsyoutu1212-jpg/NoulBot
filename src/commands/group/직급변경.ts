@@ -8,6 +8,7 @@ import {
   findRole,
   getGroupRoles,
   getRankInGroup,
+  resolveUser,
   setRank,
 } from '../../services/roblox';
 import * as store from '../../services/store';
@@ -18,7 +19,14 @@ const command: BotCommand = {
     .setName('직급변경')
     .setDescription('그룹 멤버의 로블록스 직급을 변경합니다. (관리자)')
     .addUserOption((option) =>
-      option.setName('대상').setDescription('디스코드 멤버 (인증된 사용자)').setRequired(true),
+      option.setName('대상').setDescription('디스코드 멤버 (인증된 사용자)').setRequired(false),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('로블닉')
+        .setDescription('로블록스 닉네임 (인증 안 된 유저도 가능)')
+        .setRequired(false)
+        .setMaxLength(20),
     )
     .addStringOption((option) =>
       option
@@ -36,16 +44,49 @@ const command: BotCommand = {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (!(await ensureStaff(interaction))) return;
 
-    const target = interaction.options.getUser('대상', true);
+    const target = interaction.options.getUser('대상');
+    const robloxQuery = (interaction.options.getString('로블닉') ?? '').trim();
     const rankQuery = interaction.options.getString('직급', true).trim();
-    const link = store.getVerified(target.id);
 
-    if (!link) {
+    if (!target && !robloxQuery) {
+      await respondError(interaction, '`대상` 또는 `로블닉` 중 하나를 입력해 주세요.');
+      return;
+    }
+
+    if (target && robloxQuery) {
       await respondError(
         interaction,
-        `${target} 님은 로블록스 계정이 연결되어 있지 않습니다. 본인에게 \`/인증\` 을 먼저 안내해 주세요.`,
+        '`대상` 과 `로블닉` 은 함께 쓸 수 없습니다. 둘 중 하나만 입력해 주세요.',
       );
       return;
+    }
+
+    // 디스코드 @대상(인증된 사용자) 또는 로블록스 닉네임 중 하나로 로블록스 계정을 정합니다.
+    let robloxId: number;
+    let robloxName: string;
+
+    if (target) {
+      const link = store.getVerified(target.id);
+
+      if (!link) {
+        await respondError(
+          interaction,
+          `${target} 님은 로블록스 계정이 연결되어 있지 않습니다. 본인에게 \`/인증\` 을 먼저 안내해 주세요. (또는 \`로블닉\` 으로 직접 지정할 수 있습니다.)`,
+        );
+        return;
+      }
+
+      robloxId = link.robloxId;
+      robloxName = link.robloxName;
+    } else {
+      try {
+        const user = await resolveUser(robloxQuery);
+        robloxId = user.id;
+        robloxName = user.name;
+      } catch (error) {
+        await respondError(interaction, describeError(error));
+        return;
+      }
     }
 
     const groupId = interaction.client.config.groupId;
@@ -70,19 +111,27 @@ const command: BotCommand = {
         return;
       }
 
-      const currentRank = await getRankInGroup(groupId, link.robloxId);
+      const currentRank = await getRankInGroup(groupId, robloxId);
+      if (currentRank === 0) {
+        await respondError(
+          interaction,
+          `**${robloxName}** 님은 그룹에 가입되어 있지 않습니다. 그룹 가입 후 다시 시도해 주세요.`,
+        );
+        return;
+      }
+
       if (currentRank === role.rank) {
         await interaction.editReply({
           embeds: [
             new EmbedBuilder()
               .setColor(COLORS.warning)
-              .setDescription(`${link.robloxName} 님은 이미 \`${role.name}\`(${role.rank}) 직급입니다.`),
+              .setDescription(`${robloxName} 님은 이미 \`${role.name}\`(${role.rank}) 직급입니다.`),
           ],
         });
         return;
       }
 
-      await setRank(groupId, link.robloxId, role.rank);
+      await setRank(groupId, robloxId, role.rank);
 
       await interaction.editReply({
         embeds: [
@@ -90,7 +139,7 @@ const command: BotCommand = {
             .setTitle('직급 변경 완료')
             .setColor(COLORS.success)
             .setDescription(
-              `**[${link.robloxName}](https://www.roblox.com/users/${link.robloxId}/profile)** 님의 직급을 변경했습니다.`,
+              `**[${robloxName}](https://www.roblox.com/users/${robloxId}/profile)** 님의 직급을 변경했습니다.`,
             )
             .addFields(
               { name: '이전 직급', value: String(currentRank), inline: true },
@@ -101,7 +150,7 @@ const command: BotCommand = {
 
       await logEvent(interaction.client, guildId, 'group', {
         title: '🏅 직급 변경',
-        description: `${interaction.user.tag} 님이 **${link.robloxName}** 님의 직급을 바꿨습니다.`,
+        description: `${interaction.user.tag} 님이 **${robloxName}** 님의 직급을 바꿨습니다.`,
         fields: [
           { name: '이전', value: String(currentRank), inline: true },
           { name: '이후', value: `${role.name} (${role.rank})`, inline: true },
