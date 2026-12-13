@@ -9,7 +9,6 @@ import {
   GatewayIntentBits,
 } from 'discord.js';
 import type { GuildMember } from 'discord.js';
-import noblox from 'noblox.js';
 
 import { collectCommands } from './lib/commandLoader';
 import { handleGuildMemberAdd } from './events/guildMemberAdd';
@@ -17,12 +16,13 @@ import { handleGuildMemberUpdate } from './events/guildMemberUpdate';
 import { handleInteraction } from './events/interactionCreate';
 import { handleMessage } from './events/messageCreate';
 import { startMonitors, stopMonitors } from './services/monitors';
+import { checkGroupAccess } from './services/roblox';
 import { saveNow } from './services/store';
 import type { BotCommand, BotConfig } from './types/command';
 
 /**
  * NoulBot 진입점
- * - .env 검증, noblox 로그인, 명령어/이벤트 등록, 감시 시작
+ * - .env 검증, Open Cloud API 키 점검, 명령어/이벤트 등록, 감시 시작
  */
 
 function fail(message: string): never {
@@ -39,7 +39,7 @@ function requireEnv(key: string): string {
 }
 
 const DISCORD_TOKEN = requireEnv('DISCORD_TOKEN');
-const ROBLOX_COOKIE = requireEnv('ROBLOX_COOKIE');
+requireEnv('ROBLOX_API_KEY');
 const ROBLOX_GROUP_ID = requireEnv('ROBLOX_GROUP_ID');
 
 const groupId = Number(ROBLOX_GROUP_ID);
@@ -107,12 +107,16 @@ client.on(Events.Error, (error) => {
 });
 
 async function start(): Promise<void> {
+  // Open Cloud API 키가 해당 그룹에 접근할 수 있는지 먼저 확인합니다.
   try {
-    const botAccount = await noblox.setCookie(ROBLOX_COOKIE);
-    console.log(`[NoulBot] 로블록스 로그인 완료: ${botAccount.name} (${botAccount.id})`);
+    const group = await checkGroupAccess(groupId);
+    console.log(`[NoulBot] Open Cloud API 연결 확인: ${group.name} (${group.memberCount.toLocaleString('ko-KR')}명)`);
   } catch (error) {
-    console.error('[NoulBot] 로블록스 로그인 실패:', (error as Error).message);
-    fail('ROBLOX_COOKIE 로 로그인하지 못했습니다. 쿠키가 만료되지 않았는지 확인해 주세요.');
+    console.error('[NoulBot] Open Cloud API 점검 실패:', (error as Error).message);
+    fail(
+      `ROBLOX_API_KEY 로 그룹 ${groupId} 에 접근하지 못했습니다. 키가 유효한지, ` +
+        'group:read·group:write·legacy-group:manage 스코프와 그룹 권한이 있는지 확인해 주세요.',
+    );
   }
 
   try {
