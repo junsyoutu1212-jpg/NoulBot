@@ -49,7 +49,6 @@ export async function handleMessage(client: Client, message: Message): Promise<v
 
   const wallet = store.getWallet(guildId, message.author.id);
   const now = Date.now();
-  wallet.messages += 1;
 
   const cooldownSec = Number.isFinite(antiAbuse.pointCooldownSec)
     ? Math.max(0, Math.trunc(antiAbuse.pointCooldownSec))
@@ -57,14 +56,13 @@ export async function handleMessage(client: Client, message: Message): Promise<v
   const cooldownMs = cooldownSec * 1000;
   const last = wallet.lastMessageAt;
 
+  // 메시지 수·경험치는 쿨타임과 상관없이 기록합니다. (도배는 위에서 이미 걸러졌습니다)
+  store.recordMessage(guildId, message.author.id);
+
   // 서버 시계가 뒤로 가 lastMessageAt 이 미래가 된 경우에는 쿨타임을 무시합니다.
   if (cooldownMs > 0 && typeof last === 'number' && last <= now && now - last < cooldownMs) {
-    store.saveWallet(wallet, guildId);
     return;
   }
-
-  wallet.lastMessageAt = now;
-  store.saveWallet(wallet, guildId);
 
   const points = Number.isFinite(antiAbuse.pointsPerMessage)
     ? Math.max(1, Math.trunc(antiAbuse.pointsPerMessage))

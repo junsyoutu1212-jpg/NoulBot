@@ -7,6 +7,27 @@ import { logEvent } from '../services/logger';
 import * as store from '../services/store';
 
 /**
+ * 비상 잠금 중에 막히는 명령어 (직급·인증·경제 변경)
+ * `/보안잠금` 자체는 항상 실행되어야 잠금을 풀 수 있습니다.
+ */
+const LOCKDOWN_BLOCKED = new Set([
+  '직급변경',
+  '승급',
+  '강등',
+  '대량직급변경',
+  '그룹직급초기화',
+  '인증',
+  '재인증',
+  '인증해제',
+  '강제인증',
+  '강제인증해제',
+  '상점',
+  '칭호뽑기',
+  '송금',
+  '포인트지급',
+]);
+
+/**
  * 슬래시 명령어 라우터
  * - 블랙리스트 사용자 차단
  * - `/명령어권한설정` 역할 제한
@@ -61,6 +82,21 @@ export async function handleInteraction(client: Client, interaction: Interaction
     if (allowedRoles.length && !allowedRoles.some((roleId) => member.roles.cache.has(roleId))) {
       await interaction
         .reply({ content: '이 명령어를 사용할 수 있는 역할이 아닙니다.', flags: MessageFlags.Ephemeral })
+        .catch(() => {});
+      return;
+    }
+  }
+
+  // 비상 잠금(`/보안잠금`)이 켜져 있으면 민감한 기능은 잠금 해제 전까지 막습니다.
+  if (guildId && LOCKDOWN_BLOCKED.has(interaction.commandName)) {
+    const lockdown = store.getLockdown(guildId);
+    if (lockdown.active) {
+      await interaction
+        .reply({
+          content:
+            '🔒 비상 잠금이 켜져 있어 이 명령어를 쓸 수 없습니다. 관리자는 `/보안잠금 해제` 로 풀 수 있습니다.',
+          flags: MessageFlags.Ephemeral,
+        })
         .catch(() => {});
       return;
     }
