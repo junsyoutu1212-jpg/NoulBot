@@ -5,7 +5,7 @@ import { PermissionFlagsBits } from 'discord.js';
 
 import * as store from '../../src/services/store';
 import {
-  createNobloxStubber,
+  createRobloxStubber,
   groupInfo,
   lastDescription,
   lastFieldValues,
@@ -19,7 +19,7 @@ import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sand
 
 const dataDir = useTempDataDir('commands-security');
 const GUILD = 'guild-1';
-const stubber = createNobloxStubber();
+const stubber = createRobloxStubber();
 
 const 블랙리스트추가 = loadCommand('../../src/commands/security/블랙리스트추가');
 const 블랙리스트해제 = loadCommand('../../src/commands/security/블랙리스트해제');
@@ -69,14 +69,16 @@ describe('블랙리스트', () => {
     assert.ok(store.getLogs(GUILD, 'security').some((log) => log.title.includes('블랙리스트 추가')));
   });
 
-  test('/블랙리스트추가 는 추방 옵션도 처리한다', async () => {
+  test('/블랙리스트추가 는 추방 옵션을 Open Cloud 미지원으로 안내한다', async () => {
     stubLookup();
     const exileCalls = stubber.stub('exile', null);
 
     const interaction = staffInteraction({ values: { 닉네임: 'BadUser', 사유: '사유', 추방: true } });
     await 블랙리스트추가.execute(interaction);
 
-    assert.deepEqual(exileCalls[0], [1234567, 1001]);
+    assert.equal(exileCalls.length, 0);
+    assert.equal(store.isBlacklisted(1001), true);
+    assert.match(lastFieldValues(interaction), /미지원/);
   });
 
   test('/블랙리스트추가 는 이미 등록된 계정을 안내', async () => {
@@ -123,27 +125,25 @@ describe('블랙리스트', () => {
 });
 
 describe('/그룹추방', () => {
-  test('추방하고 블랙리스트에 추가할 수 있다', async () => {
+  test('Open Cloud 에서 지원하지 않음을 안내하고 대안을 알려준다', async () => {
     stubLookup();
-    const exileCalls = stubber.stub('exile', null);
     const interaction = staffInteraction({ values: { 닉네임: 'BadUser', 사유: '규칙 위반', 블랙리스트: true } });
 
     await 그룹추방.execute(interaction);
 
-    assert.deepEqual(exileCalls[0], [1234567, 1001]);
-    assert.equal(store.isBlacklisted(1001), true);
-    assert.ok(store.getLogs(GUILD, 'security').some((log) => log.title.includes('그룹 추방')));
+    const text = lastDescription(interaction);
+    assert.match(text, /공식 지원하지 않습니다/);
+    assert.match(text, /블랙리스트추가/);
   });
 
-  test('추방 실패는 안내 문구로', async () => {
+  test('추방이 실패하면 블랙리스트에 추가하지 않는다', async () => {
     stubLookup();
-    stubber.stub('exile', () => {
-      throw new Error('404 not found');
-    });
+    const interaction = staffInteraction({ values: { 닉네임: 'BadUser', 사유: '규칙 위반', 블랙리스트: true } });
 
-    const interaction = staffInteraction({ values: { 닉네임: 'BadUser' } });
     await 그룹추방.execute(interaction);
-    assert.match(lastDescription(interaction), /찾지 못했습니다/);
+
+    assert.equal(store.isBlacklisted(1001), false);
+    assert.equal(store.getLogs(GUILD, 'security').filter((log) => log.title.includes('그룹 추방')).length, 0);
   });
 });
 
@@ -300,7 +300,6 @@ describe('/명령어권한설정', () => {
 
 describe('/보안점검', () => {
   test('점검 항목을 보여준다', async () => {
-    stubber.stub('getCurrentUser', 'BotAccount');
     stubber.stub('getGroup', groupInfo());
     store.lockRole(GUILD, 'role-x', 'admin');
 
@@ -311,21 +310,19 @@ describe('/보안점검', () => {
     await 보안점검.execute(interaction);
 
     const text = lastDescription(interaction);
-    assert.match(text, /로블록스 로그인: BotAccount/);
+    assert.match(text, /Open Cloud API 키: 테스트 그룹/);
     assert.match(text, /테스트 그룹/);
     assert.match(text, /잠긴 역할: 1개/);
   });
 
-  test('로그인 실패도 점검 결과에 표시한다', async () => {
-    stubber.stub('getCurrentUser', () => {
-      throw new Error('InvalidCookie');
-    });
+  test('API 키 접근 실패도 점검 결과에 표시한다', async () => {
+    stubber.fail('GET', /^\/cloud\/v2\/groups\//, 401, 'Unauthorized');
     stubber.stub('getGroup', groupInfo());
 
     const interaction = staffInteraction({ guild: createGuild({ id: GUILD }) });
     await 보안점검.execute(interaction);
 
-    assert.match(lastDescription(interaction), /로그인 실패/);
+    assert.match(lastDescription(interaction), /접근 실패/);
   });
 });
 

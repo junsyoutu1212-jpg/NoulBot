@@ -5,7 +5,7 @@ import { after, afterEach, beforeEach, describe, test } from 'node:test';
 
 import * as store from '../../src/services/store';
 import {
-  createNobloxStubber,
+  createRobloxStubber,
   lastDescription,
   lastFieldValues,
   lastFooter,
@@ -19,7 +19,7 @@ import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sand
 const dataDir = useTempDataDir('commands-fun');
 const GUILD = 'guild-1';
 const USER = 'user-1';
-const stubber = createNobloxStubber();
+const stubber = createRobloxStubber();
 
 const 지갑 = loadCommand('../../src/commands/fun/지갑');
 const 가방 = loadCommand('../../src/commands/fun/가방');

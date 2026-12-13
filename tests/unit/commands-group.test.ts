@@ -4,7 +4,7 @@ import { after, afterEach, beforeEach, describe, test } from 'node:test';
 
 import * as store from '../../src/services/store';
 import {
-  createNobloxStubber,
+  createRobloxStubber,
   groupInfo,
   lastDescription,
   lastFieldValues,
@@ -19,7 +19,7 @@ import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sand
 
 const dataDir = useTempDataDir('commands-group');
 const GUILD = 'guild-1';
-const stubber = createNobloxStubber();
+const stubber = createRobloxStubber();
 
 const 그룹정보 = loadCommand('../../src/commands/group/그룹정보');
 const 직급목록 = loadCommand('../../src/commands/group/직급목록');
@@ -118,15 +118,14 @@ describe('그룹 정보 조회', () => {
     assert.match(lastDescription(interaction), /검색 결과가 없습니다/);
   });
 
-  test('/그룹자금 은 관리자만 볼 수 있다', async () => {
+  test('/그룹자금 은 Open Cloud 미지원을 안내한다', async () => {
     const denied = createInteraction();
     await 그룹자금.execute(denied);
     assert.match(lastDescription(denied), /관리자만/);
 
-    stubber.stub('getGroupFunds', 12345);
     const allowed = staffInteraction();
     await 그룹자금.execute(allowed);
-    assert.match(lastDescription(allowed), /12,345 R\$/);
+    assert.match(lastDescription(allowed), /공식 지원하지 않습니다/);
   });
 });
 
@@ -210,14 +209,19 @@ describe('/직급변경', () => {
 describe('/승급·/강등', () => {
   test('/승급 은 직급을 한 단계 올린다', async () => {
     stubTarget();
-    let call = 0;
-    stubber.stub('getRankInGroup', () => (call++ === 0 ? 1 : 2));
+    stubber.stub('getRoles', [
+      { id: 1, name: 'Guest', rank: 0, memberCount: 100 },
+      { id: 2, name: 'Member', rank: 1, memberCount: 60 },
+      { id: 3, name: 'Manager', rank: 2, memberCount: 5 },
+      { id: 4, name: 'Owner', rank: 255, memberCount: 1 },
+    ]);
+    stubber.stub('getRankInGroup', 1);
     const promoteCalls = stubber.stub('promote', null);
 
     const interaction = staffInteraction({ values: { 닉네임: 'TestUser' } });
     await 승급.execute(interaction);
 
-    assert.deepEqual(promoteCalls[0], [1234567, 1001]);
+    assert.deepEqual(promoteCalls[0], [1234567, 1001, 2]);
     assert.match(lastFieldValues(interaction), /이후=2/);
   });
 
@@ -235,14 +239,13 @@ describe('/승급·/강등', () => {
 
   test('/강등 은 직급을 한 단계 내린다', async () => {
     stubTarget();
-    let call = 0;
-    stubber.stub('getRankInGroup', () => (call++ === 0 ? 2 : 1));
+    stubber.stub('getRankInGroup', 2);
     const demoteCalls = stubber.stub('demote', null);
 
     const interaction = staffInteraction({ values: { 닉네임: 'TestUser' } });
     await 강등.execute(interaction);
 
-    assert.deepEqual(demoteCalls[0], [1234567, 1001]);
+    assert.deepEqual(demoteCalls[0], [1234567, 1001, 1]);
     assert.match(lastFieldValues(interaction), /이후=1/);
   });
 

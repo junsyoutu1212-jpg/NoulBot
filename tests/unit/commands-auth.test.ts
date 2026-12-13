@@ -5,7 +5,7 @@ import { after, afterEach, beforeEach, describe, test } from 'node:test';
 import * as store from '../../src/services/store';
 import {
   adminMember,
-  createNobloxStubber,
+  createRobloxStubber,
   lastDescription,
   lastFieldValues,
   loadCommand,
@@ -17,7 +17,7 @@ import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sand
 
 const dataDir = useTempDataDir('commands-auth');
 const GUILD = 'guild-1';
-const stubber = createNobloxStubber();
+const stubber = createRobloxStubber();
 
 const 인증 = loadCommand('../../src/commands/auth/인증');
 const 인증확인 = loadCommand('../../src/commands/auth/인증확인');

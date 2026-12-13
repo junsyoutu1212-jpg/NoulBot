@@ -4,24 +4,17 @@ import { after, afterEach, beforeEach, describe, test } from 'node:test';
 
 import * as verification from '../../src/services/verification';
 import * as store from '../../src/services/store';
+import { createRobloxStubber } from '../helpers/roblox';
 import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sandbox';
 
 const dataDir = useTempDataDir('verification');
 const GUILD = 'guild-verification';
 
-/**
- * 로블록스 응답은 noblox.js 수준에서 바꿔치기합니다.
- * 어떤 모듈 인스턴스로 불러오든 roblox.ts 래퍼가 같은 noblox 객체를 쓰기 때문입니다.
- */
-const noblox = require('noblox.js') as Record<string, any>;
-const restores: (() => void)[] = [];
+/** 로블록스 응답은 가짜 HTTP(fetch)로 바꿔치기합니다. */
+const stubber = createRobloxStubber();
 
 function stubNoblox(name: string, value: any): void {
-  const original = noblox[name];
-  noblox[name] = value;
-  restores.push(() => {
-    noblox[name] = original;
-  });
+  stubber.stub(name, value);
 }
 
 function fakeUserInfo(id = 1001, overrides: Record<string, any> = {}) {
@@ -48,12 +41,12 @@ function resetStore(): void {
 }
 
 beforeEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
   resetStore();
 });
 
 afterEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
 });
 
 after(() => removeTempDataDir(dataDir));

@@ -18,19 +18,15 @@ import {
   lastContent,
 } from '../helpers/fakes';
 import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sandbox';
+import { createRobloxStubber } from '../helpers/roblox';
 
 const dataDir = useTempDataDir('events');
 const GUILD = 'guild-1';
 
-const noblox = require('noblox.js') as Record<string, any>;
-const restores: (() => void)[] = [];
+const stubber = createRobloxStubber();
 
 function stubNoblox(name: string, value: any): void {
-  const original = noblox[name];
-  noblox[name] = value;
-  restores.push(() => {
-    noblox[name] = original;
-  });
+  stubber.stub(name, value);
 }
 
 function resetStore(): void {
@@ -41,12 +37,12 @@ function resetStore(): void {
 }
 
 beforeEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
   resetStore();
 });
 
 afterEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
 });
 
 after(() => removeTempDataDir(dataDir));

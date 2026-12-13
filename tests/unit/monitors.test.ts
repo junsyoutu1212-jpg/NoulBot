@@ -16,26 +16,17 @@ import {
 import type { AuditEntry } from '../../src/services/roblox';
 import * as store from '../../src/services/store';
 import { createClient, createGuild } from '../helpers/fakes';
+import { createRobloxStubber } from '../helpers/roblox';
 import { dataFilePath, removeTempDataDir, useTempDataDir } from '../helpers/sandbox';
 
 const dataDir = useTempDataDir('monitors');
 const GUILD = 'guild-monitors';
 
-const noblox = require('noblox.js') as Record<string, any>;
-const restores: (() => void)[] = [];
+const stubber = createRobloxStubber();
 
 function stubAuditLog(entries: any[] | (() => any[])): any[] {
-  const calls: any[] = [];
-  const original = noblox.getAuditLog;
-  noblox.getAuditLog = async (...args: any[]) => {
-    calls.push(args);
-    const data = typeof entries === 'function' ? entries() : entries;
-    return { data };
-  };
-  restores.push(() => {
-    noblox.getAuditLog = original;
-  });
-  return calls;
+  stubber.stub('getAuditLog', () => ({ data: typeof entries === 'function' ? entries() : entries }));
+  return stubber.requests as any[];
 }
 
 function resetStore(): void {
@@ -45,12 +36,12 @@ function resetStore(): void {
 }
 
 beforeEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
   resetStore();
 });
 
 afterEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
 });
 
 after(() => {
@@ -340,12 +331,8 @@ describe('감사 로그 폴링', () => {
     settings.monitors.auditLog.enabled = true;
     store.save();
 
-    const original = noblox.getAuditLog;
-    noblox.getAuditLog = async () => {
+    stubber.stub('getAuditLog', () => {
       throw new Error('429 TooManyRequests');
-    };
-    restores.push(() => {
-      noblox.getAuditLog = original;
     });
 
     await assert.rejects(() => pollAuditLog(createClient(), GUILD), /429/);
@@ -360,14 +347,10 @@ describe('감사 로그 폴링', () => {
     }
 
     let call = 0;
-    const original = noblox.getAuditLog;
-    noblox.getAuditLog = async () => {
+    stubber.stub('getAuditLog', () => {
       call += 1;
       if (call === 1) throw new Error('첫 서버 실패');
       return { data: [] };
-    };
-    restores.push(() => {
-      noblox.getAuditLog = original;
     });
 
     const first = createGuild({ id: 'g1' });

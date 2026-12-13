@@ -12,20 +12,16 @@ import {
   respondError,
 } from '../../src/lib/guards';
 import { createClient, createGuild, createInteraction, createMember, lastEmbed } from '../helpers/fakes';
+import { createRobloxStubber } from '../helpers/roblox';
 
-const noblox = require('noblox.js') as Record<string, any>;
-const restores: (() => void)[] = [];
+const stubber = createRobloxStubber();
 
 function stubNoblox(name: string, value: any): void {
-  const original = noblox[name];
-  noblox[name] = value;
-  restores.push(() => {
-    noblox[name] = original;
-  });
+  stubber.stub(name, value);
 }
 
 afterEach(() => {
-  while (restores.length) restores.pop()!();
+  stubber.restoreAll();
 });
 
 function memberWith(options: { permissions?: unknown[]; roleIds?: string[]; id?: string; owner?: boolean } = {}) {
@@ -73,6 +69,26 @@ describe('isStaff', () => {
   test('역할 캐시가 없는 객체도 안전하게 false', () => {
     const member = { id: 'x', permissions: { has: () => false } } as any;
     assert.equal(isStaff(member, 'role-admin'), false);
+  });
+
+  test('쉼표로 여러 역할 ID 를 넣어도 하나라도 맞으면 true', () => {
+    const member = memberWith({ roleIds: ['role-b'] });
+    assert.equal(isStaff(member, 'role-a,role-b,role-c'), true);
+  });
+
+  test('여러 역할 ID 에 공백이 섮여도 인식한다', () => {
+    const member = memberWith({ roleIds: ['role-c'] });
+    assert.equal(isStaff(member, ' role-a , role-c '), true);
+  });
+
+  test('여러 역할 ID 중 아무 것도 없으면 false', () => {
+    const member = memberWith({ roleIds: ['role-z'], permissions: [] });
+    assert.equal(isStaff(member, 'role-a,role-b'), false);
+  });
+
+  test('쉼표만 있거나 빈 값이면 역할로 인정하지 않는다', () => {
+    const member = memberWith({ roleIds: [''], permissions: [] });
+    assert.equal(isStaff(member, ' , , '), false);
   });
 });
 
