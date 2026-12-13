@@ -115,7 +115,7 @@ npm start       # node dist/index.js
 코드를 고친 뒤에는 아래 명령으로 전체 테스트를 돌려 주세요.
 
 ```bash
-npm test        # node:test + tsx — 627개 테스트
+npm test        # node:test + tsx — 628개 테스트
 npm run typecheck   # 타입 검사만 (tsc --noEmit)
 ```
 
@@ -134,7 +134,7 @@ NoulBot
 ├── tsconfig.json            # strict, src → dist (tests 는 빌드 제외)
 ├── ROADMAP.md               # 100개 기능 로드맵
 ├── data/                    # 실행 중 자동 생성 (noulbot.json)
-├── tests                    # node:test 자동 테스트 (627개)
+├── tests                    # node:test 자동 테스트 (628개)
 │   ├── helpers/             # 가짜 디스코드 상호작용·가짜 로블록스 HTTP
 │   └── unit/                # 저장소·서비스·이벤트·명령어 테스트
 └── src
