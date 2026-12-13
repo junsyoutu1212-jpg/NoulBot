@@ -176,6 +176,24 @@ export function createMember(options: {
   return member;
 }
 
+export interface MockEmoji {
+  id: string;
+  name: string;
+  animated: boolean;
+  toString(): string;
+}
+
+/** 테스트용 길드 커스텀 이모지 */
+export function createEmoji(name: string, id?: string, animated = false): MockEmoji {
+  const emojiId = id ?? `emoji-id-${name}`;
+  return {
+    id: emojiId,
+    name,
+    animated,
+    toString: () => `${animated ? '<a' : '<'}:${name}:${emojiId}>`,
+  };
+}
+
 export interface MockGuild {
   id: string;
   name: string;
@@ -195,6 +213,10 @@ export interface MockGuild {
   };
   channels: { cache: Collection<string, any> };
   roles: { cache: Collection<string, any> };
+  emojis: {
+    cache: Collection<string, MockEmoji>;
+    fetch(id?: string): Promise<Collection<string, MockEmoji> | MockEmoji | null>;
+  };
   added: string[];
 }
 
@@ -205,9 +227,13 @@ export function createGuild(options: {
   ownerId?: string;
   memberCount?: number;
   verificationLevel?: number;
+  emojis?: MockEmoji[];
 } = {}): MockGuild {
   const id = options.id ?? 'guild-1';
   const members = options.members ?? [];
+  const emojiCache = new Collection<string, MockEmoji>(
+    (options.emojis ?? []).map((emoji) => [emoji.id, emoji]),
+  );
 
   const guild: MockGuild = {
     id,
@@ -234,6 +260,13 @@ export function createGuild(options: {
     },
     channels: { cache: new Collection() },
     roles: { cache: new Collection() },
+    emojis: {
+      cache: emojiCache,
+      async fetch(emojiId?: string) {
+        if (emojiId) return emojiCache.get(emojiId) ?? null;
+        return emojiCache;
+      },
+    },
     added: [],
   };
 
@@ -499,15 +532,23 @@ export function createMessage(options: {
   system?: boolean;
   content?: string;
   inGuild?: boolean;
+  guild?: MockGuild;
 } = {}): any {
   const authorId = options.authorId ?? 'user-1';
-  const guildId = options.guildId ?? 'guild-1';
+  const guildId = options.guildId ?? options.guild?.id ?? 'guild-1';
+  const reacts: string[] = [];
 
   return {
     guildId,
+    guild: options.guild,
     channelId: options.channelId ?? 'channel-1',
     content: options.content ?? '안녕하세요',
     system: options.system ?? false,
+    reacts,
+    async react(emoji: any) {
+      reacts.push(typeof emoji?.toString === 'function' ? emoji.toString() : String(emoji));
+      return { emoji };
+    },
     author: {
       id: authorId,
       tag: `${authorId}#0001`,
