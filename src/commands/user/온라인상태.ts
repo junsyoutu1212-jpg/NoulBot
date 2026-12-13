@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS } from '../../lib/constants';
+import { COLORS, discordTime } from '../../lib/constants';
 import { ensureGuild, respondError, resolveRobloxTarget } from '../../lib/guards';
 import { describeError, getPresence } from '../../services/roblox';
 import type { BotCommand } from '../../types/command';
@@ -30,7 +30,11 @@ const command: BotCommand = {
         .addFields(
           { name: '상태', value: presence.label, inline: true },
           { name: '위치', value: presence.location ?? '-', inline: true },
-          { name: '마지막 접속', value: presence.lastOnline ?? '-', inline: true },
+          {
+            name: '마지막 접속',
+            value: presence.lastOnline ? discordTime(new Date(presence.lastOnline), 'R') : '-',
+            inline: true,
+          },
         );
 
       await interaction.editReply({ embeds: [embed] });

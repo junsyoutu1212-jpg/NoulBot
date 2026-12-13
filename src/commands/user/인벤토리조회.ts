@@ -1,8 +1,8 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 import { COLORS, truncate } from '../../lib/constants';
-import { ensureGuild, resolveRobloxTarget } from '../../lib/guards';
-import { getInventorySummary } from '../../services/roblox';
+import { ensureGuild, respondError, resolveRobloxTarget } from '../../lib/guards';
+import { describeError, getInventorySummary, type InventorySummary } from '../../services/roblox';
 import type { BotCommand } from '../../types/command';
 
 const command: BotCommand = {
@@ -21,7 +21,13 @@ const command: BotCommand = {
     const user = await resolveRobloxTarget(interaction);
     if (!user) return;
 
-    const summary = await getInventorySummary(user.id);
+    let summary: InventorySummary;
+    try {
+      summary = await getInventorySummary(user.id);
+    } catch (error) {
+      await respondError(interaction, describeError(error));
+      return;
+    }
 
     const embed = new EmbedBuilder()
       .setTitle(`${user.name} 인벤토리`)
