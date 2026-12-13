@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
-import { COLORS } from '../../lib/constants';
+import { COLORS, truncate } from '../../lib/constants';
 import { ensureGuild, ensureStaff } from '../../lib/guards';
 import { logEvent } from '../../services/logger';
 import * as store from '../../services/store';
@@ -44,7 +44,7 @@ const command: BotCommand = {
             .setColor(locked.length ? COLORS.info : COLORS.success)
             .setDescription(
               locked.length
-                ? locked.map((entry) => `• <@&${entry.roleId}> — ${entry.addedAt.slice(0, 10)}`).join('\n')
+                ? truncate(locked.map((entry) => `• <@&${entry.roleId}> — ${entry.addedAt.slice(0, 10)}`).join('\n'), 4000)
                 : '잠긴 역할이 없습니다.',
             ),
         ],
