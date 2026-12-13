@@ -78,11 +78,16 @@ export function checkMessage(
   let record = messageHistory.get(key);
   if (!record) {
     record = { timestamps: [], lastContent: '', sameCount: 0 };
-    messageHistory.set(key, record);
   }
 
   record.timestamps = record.timestamps.filter((time) => now - time <= windowMs);
   record.timestamps.push(now);
+
+  // 방금 쓴 사용자를 Map 의 맨 뒤로 옮깁니다. (Map 은 삽입 순서를 유지합니다)
+  // 그래야 아래에서 가장 오래된 키를 지울 때 이 사용자의 기록이 지워져
+  // 도배 카운트가 초기화되는 일이 없습니다.
+  messageHistory.delete(key);
+  messageHistory.set(key, record);
 
   const normalized = (content ?? '').trim().toLowerCase();
   if (normalized && normalized === record.lastContent) {
@@ -93,9 +98,10 @@ export function checkMessage(
   }
 
   // Map 은 삽입 순서를 유지하므로, 가장 오래된 키를 지우면 LRU 에 가깝게 동작합니다.
-  if (messageHistory.size > MAX_TRACKED_USERS) {
+  while (messageHistory.size > MAX_TRACKED_USERS) {
     const oldest = messageHistory.keys().next().value;
-    if (oldest !== undefined) messageHistory.delete(oldest);
+    if (oldest === undefined || oldest === key) break;
+    messageHistory.delete(oldest);
   }
 
   if (record.sameCount >= duplicateLimit) {
@@ -134,6 +140,7 @@ export function resetTracking(): void {
   messageHistory.clear();
   joinHistory.clear();
   lockdownInFlight.clear();
+  clearRaidTimers();
 }
 
 export const RAID_LOCK_MS = 10 * 60 * 1000;
@@ -143,6 +150,54 @@ export const RAID_LOCK_MS = 10 * 60 * 1000;
  * 인증 수준을 두 번 올리고 로그를 두 번 남기는 일이 생깁니다. 진행 중인 요청을 표시해 막습니다.
  */
 const lockdownInFlight = new Set<string>();
+
+/** 서버별 자동 해제 타이머 (재시작 뒤 `resumeRaidLocks` 로 다시 예약됩니다) */
+const raidTimers = new Map<string, NodeJS.Timeout>();
+
+function scheduleRelease(client: Client, guild: Guild, delayMs: number): void {
+  const existing = raidTimers.get(guild.id);
+  if (existing) clearTimeout(existing);
+
+  const timer = setTimeout(() => {
+    raidTimers.delete(guild.id);
+    void releaseLockdown(client, guild, '잠금 시간 종료');
+  }, Math.max(0, delayMs));
+  timer.unref?.();
+  raidTimers.set(guild.id, timer);
+}
+
+/**
+ * 봇이 다시 켜졌을 때 남아 있는 레이드 잠금을 이어서 처리합니다.
+ *
+ * 잠금 상태는 저장되지만 타이머는 메모리에만 있어, 이 과정이 없으면
+ * 재시작 뒤 서버 인증 수준이 '높음'으로 영원히 남습니다.
+ */
+export async function resumeRaidLocks(client: Client): Promise<void> {
+  if (!client?.guilds?.cache) return;
+
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      const state = store.getRaid(guild.id);
+      if (!state.locked) continue;
+
+      const remaining = state.until - Date.now();
+      if (remaining > 0) {
+        scheduleRelease(client, guild, remaining);
+        continue;
+      }
+
+      await releaseLockdown(client, guild, '잠금 시간이 지나 해제했습니다.');
+    } catch (error) {
+      console.error(`[보안] ${guild.id} 레이드 잠금 복구 실패:`, error);
+    }
+  }
+}
+
+/** 테스트용: 예약된 레이드 해제 타이머를 모두 취소합니다. */
+export function clearRaidTimers(): void {
+  for (const timer of raidTimers.values()) clearTimeout(timer);
+  raidTimers.clear();
+}
 
 /** 레이드 자동 잠금: 서버 인증 수준을 높이고 10분 뒤 되돌립니다. */
 export async function triggerLockdown(client: Client, guild: Guild, reason: string): Promise<void> {
@@ -176,10 +231,7 @@ export async function triggerLockdown(client: Client, guild: Guild, reason: stri
       color: COLORS.danger,
     });
 
-    const timer = setTimeout(() => {
-      void releaseLockdown(client, guild, '잠금 시간 종료');
-    }, RAID_LOCK_MS);
-    timer.unref?.();
+    scheduleRelease(client, guild, RAID_LOCK_MS);
   } finally {
     lockdownInFlight.delete(guild.id);
   }
@@ -188,7 +240,20 @@ export async function triggerLockdown(client: Client, guild: Guild, reason: stri
 /** 레이드 잠금을 해제합니다. (잠겨 있지 않으면 아무 것도 하지 않습니다) */
 export async function releaseLockdown(client: Client, guild: Guild, reason: string): Promise<void> {
   const state = store.getRaid(guild.id);
-  if (!state.locked) return;
+  if (!state.locked) {
+    const timer = raidTimers.get(guild.id);
+    if (timer) {
+      clearTimeout(timer);
+      raidTimers.delete(guild.id);
+    }
+    return;
+  }
+
+  const timer = raidTimers.get(guild.id);
+  if (timer) {
+    clearTimeout(timer);
+    raidTimers.delete(guild.id);
+  }
 
   try {
     const previous = state.previousVerificationLevel;

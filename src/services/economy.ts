@@ -73,10 +73,22 @@ export function payout(guildId: string, userId: string, amount: number): number 
 }
 
 /**
+ * 취소·무효가 된 베팅의 판돈을 돌려줍니다. (포인트와 하루 베팅 합계를 함께 되돌림)
+ * 이기거나 비겨서 받는 상금에는 쓰지 말고, 판이 성립하지 않았을 때만 쓰세요.
+ */
+export function refundBet(guildId: string, userId: string, amount: number): number {
+  if (!isPositiveInteger(amount)) return store.getWallet(guildId, userId).points;
+
+  store.refundBet(guildId, userId, amount);
+  // 돌려받는 판돈은 상금이 아니므로 경험치를 주지 않습니다.
+  return store.addPoints(guildId, userId, amount).points;
+}
+
+/**
  * 포인트 송금 (어뷰징 방지)
  * - 자기 자신·봇·같은 계정으로는 보낼 수 없습니다.
  * - 한 번 최소 10P, 최대 100,000P, 하루 보낸 총액 200,000P 까지입니다.
- * - 받는 사람이 오늘 받은 총액에도 상한을 둡니다. (세탁·다중계정 우회 완화)
+ * - 송금은 명령어(`/송금`)에서 인증된 유저에게만 보낼 수 있게 막고 있습니다.
  */
 export function transferPoints(
   guildId: string,
@@ -166,7 +178,7 @@ export function buyItem(
   guildId: string,
   userId: string,
   itemId: string,
-): { ok: boolean; message: string; title?: string; roleId?: string } {
+): { ok: boolean; message: string; title?: string; roleId?: string; price?: number } {
   if (typeof itemId !== 'string' || !itemId.trim()) {
     return { ok: false, message: '아이템 ID 를 입력해 주세요.' };
   }
@@ -221,6 +233,16 @@ export function buyItem(
   return {
     ok: true,
     message: `**${item.name}** 을(를) 가방에 넣었습니다. (\`/가방\` 으로 확인)`,
+    price,
     ...(item.type === 'role' && item.roleId ? { roleId: item.roleId } : {}),
   };
+}
+
+/**
+ * 구매를 되돌립니다. (지급할 수 없는 상품이었을 때 포인트와 아이템을 함께 회수)
+ * 상품을 사면서 가방에 1개 넣었으므로, 같은 1개를 빼고 가격을 돌려줍니다.
+ */
+export function refundPurchase(guildId: string, userId: string, itemId: string, price: number): void {
+  if (typeof itemId === 'string' && itemId) consumeItem(guildId, userId, itemId);
+  if (Number.isInteger(price) && price > 0) store.addPoints(guildId, userId, price);
 }

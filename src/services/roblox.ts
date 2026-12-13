@@ -380,15 +380,18 @@ interface RawAvatarAsset {
 }
 
 export async function getWearingItems(userId: number): Promise<WearingItem[]> {
-  const avatar = await requestJson<{ assets?: RawAvatarAsset[] }>(
+  const avatar = await requestJson<{ assets?: unknown }>(
     `${AVATAR}/v1/users/${assertUserId(userId)}/avatar`,
   );
 
-  return (avatar.assets ?? []).map((asset) => ({
-    id: Number(asset.id ?? 0),
-    name: String(asset.name ?? '이름 없음'),
-    type: asset.assetType?.name ?? '기타',
-  }));
+  return (Array.isArray(avatar.assets) ? avatar.assets : []).map((raw) => {
+    const asset = (raw ?? {}) as RawAvatarAsset;
+    return {
+      id: Number(asset.id ?? 0),
+      name: String(asset.name ?? '이름 없음'),
+      type: asset.assetType?.name ?? '기타',
+    };
+  });
 }
 
 export async function getFriends(userId: number): Promise<{ id: number; name: string }[]> {
@@ -587,15 +590,20 @@ export async function checkGroupAccess(groupId: number): Promise<{ id: number; n
 
 export async function getGroupRoles(groupId: number): Promise<RobloxGroupRole[]> {
   const payload = await requestJson<{
-    roles?: { id?: number; name?: string; rank?: number; memberCount?: number }[];
+    roles?: unknown;
   }>(`${GROUPS}/v1/groups/${assertGroupId(groupId)}/roles`);
 
-  return (payload.roles ?? []).map((role) => ({
-    id: Number(role.id ?? 0),
-    name: String(role.name ?? ''),
-    rank: Number(role.rank ?? 0),
-    memberCount: Number(role.memberCount ?? 0),
-  }));
+  const roles = Array.isArray(payload.roles) ? payload.roles : [];
+
+  return roles.map((raw) => {
+    const role = (raw ?? {}) as { id?: number; name?: string; rank?: number; memberCount?: number };
+    return {
+      id: Number(role.id ?? 0),
+      name: String(role.name ?? ''),
+      rank: Number(role.rank ?? 0),
+      memberCount: Number(role.memberCount ?? 0),
+    };
+  });
 }
 
 /** Open Cloud 의 역할 목록 (직급 변경에 쓰는 역할 ID 포함) */
@@ -607,14 +615,19 @@ interface CloudRole {
 
 async function listCloudRoles(groupId: number): Promise<CloudRole[]> {
   const payload = await requestJson<{
-    groupRoles?: { id?: string; displayName?: string; rank?: number }[];
+    groupRoles?: unknown;
   }>(`${CLOUD}/groups/${assertGroupId(groupId)}/roles?maxPageSize=100`, { apiKey: true });
 
-  return (payload.groupRoles ?? []).map((role) => ({
-    id: String(role.id ?? ''),
-    name: String(role.displayName ?? ''),
-    rank: Number(role.rank ?? 0),
-  }));
+  const roles = Array.isArray(payload.groupRoles) ? payload.groupRoles : [];
+
+  return roles.map((raw) => {
+    const role = (raw ?? {}) as { id?: string; displayName?: string; rank?: number };
+    return {
+      id: String(role.id ?? ''),
+      name: String(role.displayName ?? ''),
+      rank: Number(role.rank ?? 0),
+    };
+  });
 }
 
 /** 이름 또는 번호로 직급을 찾습니다. */
@@ -690,7 +703,10 @@ export async function setRank(groupId: number, userId: number, rank: number): Pr
   }
 
   const roles = await listCloudRoles(gid);
-  const role = roles.find((item) => item.rank === targetRank);
+  // 같은 번호의 역할(구분선 등)이 둘일 수 있으므로 실제 직급 역할을 먼저 고릅니다.
+  const role =
+    roles.find((item) => item.rank === targetRank && !isDividerRole(item.name)) ??
+    roles.find((item) => item.rank === targetRank);
   if (!role?.id) {
     throw new RobloxError(`직급 번호 ${targetRank} 에 해당하는 역할을 그룹에서 찾지 못했습니다. /직급목록 으로 확인해 주세요.`);
   }
@@ -713,7 +729,8 @@ export async function promote(groupId: number, userId: number): Promise<void> {
 
   const roles = await getGroupRoles(gid);
   const next = roles
-    .filter((role) => role.rank > current && role.rank < 255)
+    // 구분선 역할(`------[저위직]------`)은 실제 직급이 아니므로 건너뜁니다.
+    .filter((role) => role.rank > current && role.rank < 255 && !isDividerRole(role.name))
     .sort((a, b) => a.rank - b.rank)[0];
 
   if (!next) {
@@ -734,7 +751,7 @@ export async function demote(groupId: number, userId: number): Promise<void> {
 
   const roles = await getGroupRoles(gid);
   const lower = roles
-    .filter((role) => role.rank < current && role.rank >= 1)
+    .filter((role) => role.rank < current && role.rank >= 1 && !isDividerRole(role.name))
     .sort((a, b) => b.rank - a.rank)[0];
 
   if (!lower) {
@@ -770,13 +787,14 @@ export async function getJoinRequests(groupId: number, limit = 20): Promise<Join
   const gid = assertGroupId(groupId);
   const count = Math.min(20, Math.max(1, Math.trunc(limit) || 20));
 
-  const payload = await requestJson<{ groupJoinRequests?: { user?: string }[] }>(
+  const payload = await requestJson<{ groupJoinRequests?: unknown }>(
     `${CLOUD}/groups/${gid}/join-requests?maxPageSize=${count}`,
     { apiKey: true },
   );
 
-  const ids = (payload.groupJoinRequests ?? [])
-    .map((request) => Number(String(request.user ?? '').split('/').pop()))
+  const requests = Array.isArray(payload.groupJoinRequests) ? payload.groupJoinRequests : [];
+  const ids = requests
+    .map((raw) => Number(String((raw as { user?: string } | null)?.user ?? '').split('/').pop()))
     .filter((id) => Number.isSafeInteger(id) && id > 0);
 
   const users = await getUsersByIds(ids);
@@ -832,14 +850,21 @@ export async function getAuditLogEntries(groupId: number, limit = 25): Promise<A
     apiKey: true,
   });
 
-  return (page.data ?? []).map((entry) => ({
-    actionType: String(entry.actionType ?? 'Unknown'),
-    actorName: entry.actor?.user?.username ?? '알 수 없음',
-    actorId: Number(entry.actor?.user?.userId ?? 0),
-    created: entry.created ? new Date(entry.created) : new Date(),
-    description: stringifyDescription(entry.description),
-    raw: entry.description,
+  return (Array.isArray(page.data) ? page.data : []).map((raw) => ({
+    actionType: String(raw.actionType ?? 'Unknown'),
+    actorName: raw.actor?.user?.username ?? '알 수 없음',
+    actorId: Number(raw.actor?.user?.userId ?? 0),
+    created: entryDate(raw.created),
+    description: stringifyDescription(raw.description),
+    raw: raw.description,
   }));
+}
+
+/** 감사 로그 시각. 형식이 깨진 값은 현재 시각으로 대신해 정렬이 깨지지 않게 합니다. */
+function entryDate(value: unknown): Date {
+  if (!value) return new Date();
+  const date = new Date(String(value));
+  return Number.isNaN(date.getTime()) ? new Date() : date;
 }
 
 function stringifyDescription(description: unknown): string {
@@ -929,15 +954,17 @@ async function cloudRoleMembers(
   const maxPageSize = Math.min(100, pageSize(limit, 50));
 
   const payload = await requestJson<{
-    groupMemberships?: { user?: string; role?: string; state?: string }[];
+    groupMemberships?: unknown;
   }>(
     `${CLOUD}/groups/${gid}/memberships?maxPageSize=${maxPageSize}&filter=${encodeURIComponent(filter)}`,
     { apiKey: true },
   );
 
-  const ids = (payload.groupMemberships ?? [])
-    .filter((entry) => String(entry.state ?? '').toUpperCase() !== 'JOIN_REQUEST')
-    .map((entry) => Number(String(entry.user ?? '').split('/').pop()))
+  const memberships = Array.isArray(payload.groupMemberships) ? payload.groupMemberships : [];
+
+  const ids = memberships
+    .filter((raw) => String((raw as { state?: string } | null)?.state ?? '').toUpperCase() !== 'JOIN_REQUEST')
+    .map((raw) => Number(String((raw as { user?: string } | null)?.user ?? '').split('/').pop()))
     .filter((id) => Number.isSafeInteger(id) && id > 0)
     .slice(0, Math.max(1, Math.trunc(limit)));
 

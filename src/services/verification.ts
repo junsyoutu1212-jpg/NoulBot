@@ -151,7 +151,14 @@ export async function confirmCode(discordId: string, guildId?: string): Promise<
   }
 
   // 프로필 소개(About)는 공개 API 가 비워 보내므로 Open Cloud 로 읽습니다.
-  const about = await getProfileAbout(pending.robloxId);
+  let about: { available: boolean; about: string };
+  try {
+    about = await getProfileAbout(pending.robloxId);
+  } catch (error) {
+    // 네트워크·서버 오류로 던져도 날것의 오류 대신 안내문을 보여 줍니다.
+    return { ok: false, message: describeError(error) };
+  }
+
   if (!about.available) {
     return {
       ok: false,

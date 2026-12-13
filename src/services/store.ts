@@ -378,14 +378,14 @@ function load(): Database {
       ...emptyDatabase(),
       ...parsed,
       version: typeof parsed.version === 'number' ? parsed.version : 1,
-      verified: isRecord(parsed.verified) ? (parsed.verified as Database['verified']) : {},
-      pending: isRecord(parsed.pending) ? (parsed.pending as Database['pending']) : {},
-      blacklist: isRecord(parsed.blacklist) ? (parsed.blacklist as Database['blacklist']) : {},
+      verified: isRecord(parsed.verified) ? normalizeVerifiedMap(parsed.verified) : {},
+      pending: isRecord(parsed.pending) ? recordsOnly<PendingVerification>(parsed.pending) : {},
+      blacklist: isRecord(parsed.blacklist) ? recordsOnly<BlacklistEntry>(parsed.blacklist) : {},
       guilds: isRecord(parsed.guilds) ? (parsed.guilds as Database['guilds']) : {},
-      wallets: isRecord(parsed.wallets) ? (parsed.wallets as Database['wallets']) : {},
-      logs: Array.isArray(parsed.logs) ? (parsed.logs as LogRecord[]) : [],
+      wallets: isRecord(parsed.wallets) ? recordsOnly<Wallet>(parsed.wallets) : {},
+      logs: Array.isArray(parsed.logs) ? parsed.logs.filter((item): item is LogRecord => isRecord(item)) : [],
       raids: isRecord(parsed.raids) ? (parsed.raids as Database['raids']) : {},
-      warnings: isRecord(parsed.warnings) ? (parsed.warnings as Database['warnings']) : {},
+      warnings: isRecord(parsed.warnings) ? normalizeWarningMap(parsed.warnings) : {},
     };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -473,6 +473,79 @@ function normalizeRobloxId(value: unknown): number | null {
   return value;
 }
 
+/**
+ * 저장 파일의 인증 기록을 항상 같은 모양으로 맞춥니다.
+ *
+ * 예전 버전에서 저장한 파일이나 손으로 고친 파일에는 `previous` 가 없을 수 있는데,
+ * 그대로 돌려주면 `/다중계정조회` 처럼 `entry.previous.length` 를 읽는 곳이 예외로 죽습니다.
+ * 읽을 수 없는 기록(ID 누락·0 이하)은 버립니다.
+ */
+function normalizeVerifiedEntry(raw: unknown): VerifiedUser | null {
+  if (!isRecord(raw)) return null;
+
+  const discordId = normalizeId(raw.discordId);
+  const robloxId = normalizeRobloxId(raw.robloxId);
+  if (!discordId || robloxId === null) return null;
+
+  const previous = Array.isArray(raw.previous)
+    ? raw.previous
+        .map((item) => {
+          if (!isRecord(item)) return null;
+          const prevId = normalizeRobloxId(item.robloxId);
+          if (prevId === null) return null;
+          return {
+            robloxId: prevId,
+            robloxName: String(item.robloxName ?? '').trim() || String(prevId),
+            at: typeof item.at === 'string' && item.at ? item.at : new Date(0).toISOString(),
+          };
+        })
+        .filter((item): item is { robloxId: number; robloxName: string; at: string } => item !== null)
+        .slice(-MAX_PREVIOUS_LINKS)
+    : [];
+
+  return {
+    discordId,
+    robloxId,
+    robloxName: typeof raw.robloxName === 'string' && raw.robloxName.trim() ? raw.robloxName.trim() : String(robloxId),
+    verifiedAt: typeof raw.verifiedAt === 'string' && raw.verifiedAt ? raw.verifiedAt : new Date(0).toISOString(),
+    previous,
+  };
+}
+
+function normalizeVerifiedMap(raw: Record<string, unknown>): Record<string, VerifiedUser> {
+  const result: Record<string, VerifiedUser> = {};
+
+  for (const [key, value] of Object.entries(raw)) {
+    const entry = normalizeVerifiedEntry(value);
+    if (entry) result[key] = entry;
+  }
+
+  return result;
+}
+
+/** 값이 모두 객체인 맵만 남깁니다. (손으로 고친 파일의 null·문자열 항목 방어) */
+function recordsOnly<T>(raw: Record<string, unknown>): Record<string, T> {
+  const result: Record<string, T> = {};
+
+  for (const [key, value] of Object.entries(raw)) {
+    if (isRecord(value)) result[key] = value as T;
+  }
+
+  return result;
+}
+
+/** 서버별 경고 목록: 배열이 아닌 값과 객체가 아닌 항목을 걸러 냅니다. */
+function normalizeWarningMap(raw: Record<string, unknown>): Record<string, WarningEntry[]> {
+  const result: Record<string, WarningEntry[]> = {};
+
+  for (const [guildId, value] of Object.entries(raw)) {
+    if (!Array.isArray(value)) continue;
+    result[guildId] = value.filter((entry): entry is WarningEntry => isRecord(entry));
+  }
+
+  return result;
+}
+
 /* ------------------------------------------------------------------ 인증 */
 
 export function getVerified(discordId: string): VerifiedUser | null {
@@ -508,11 +581,15 @@ export function setVerified(
   const name = String(robloxName ?? '').trim() || String(id);
   const previousEntry = db().verified[key];
 
+  // 같은 로블록스 계정의 닉네임만 바뀐 경우(동기화·입장 갱신)에는
+  // 이전 계정 기록에 같은 ID 를 남기지 않습니다. 계정을 바꾼 경우에만 쌓습니다.
   const previous = previousEntry
-    ? [
-        ...previousEntry.previous,
-        { robloxId: previousEntry.robloxId, robloxName: previousEntry.robloxName, at: previousEntry.verifiedAt },
-      ].slice(-MAX_PREVIOUS_LINKS)
+    ? previousEntry.robloxId === id
+      ? [...previousEntry.previous].slice(-MAX_PREVIOUS_LINKS)
+      : [
+          ...previousEntry.previous,
+          { robloxId: previousEntry.robloxId, robloxName: previousEntry.robloxName, at: previousEntry.verifiedAt },
+        ].slice(-MAX_PREVIOUS_LINKS)
     : [];
 
   const entry: VerifiedUser = {
@@ -1041,12 +1118,36 @@ export function addBetTotal(guildId: string, userId: string, amount: number): vo
   saveWallet(wallet, guildId);
 }
 
+/**
+ * 베팅이 취소·무효가 되어 걸었던 금액을 돌려줄 때, 하루 베팅 합계에서도 뺍니다.
+ * (포인트 반환만 하고 한도를 그대로 두면, 상대가 수락하지 못해 취소된 판 때문에
+ *  하루 한도가 줄어드는 문제가 생깁니다.)
+ */
+export function refundBet(guildId: string, userId: string, amount: number): void {
+  const delta = toStrictInteger(amount);
+  if (delta === null || delta <= 0) return;
+
+  const wallet = getWallet(guildId, userId);
+  const today = todayKey();
+
+  if (wallet.betDate !== today) {
+    wallet.betDate = today;
+    wallet.betTotal = 0;
+    saveWallet(wallet, guildId);
+    return;
+  }
+
+  wallet.betTotal = Math.max(0, wallet.betTotal - delta);
+  saveWallet(wallet, guildId);
+}
+
 export function getTopWallets(guildId: string, limit = 10): Wallet[] {
   const count = Math.min(100, Math.max(1, toInteger(limit) ?? 10));
 
   return Object.entries(db().wallets)
-    .filter(([key]) => key.startsWith(`${guildId}:`))
-    .map(([, wallet]) => normalizeWallet(wallet, wallet.userId))
+    .filter(([key, wallet]) => key.startsWith(`${guildId}:`) && isRecord(wallet))
+    // 지갑 객체에 userId 가 없더라도 키(`guildId:userId`)에서 되살립니다.
+    .map(([key, wallet]) => normalizeWallet(wallet, key.slice(guildId.length + 1)))
     .sort((a, b) => b.points - a.points)
     .slice(0, count);
 }
@@ -1056,8 +1157,8 @@ export function listWallets(guildId: string, limit = 5_000): Wallet[] {
   const count = Math.min(5_000, Math.max(1, toInteger(limit) ?? 5_000));
 
   return Object.entries(db().wallets)
-    .filter(([key]) => key.startsWith(`${guildId}:`))
-    .map(([, wallet]) => normalizeWallet(wallet, wallet.userId))
+    .filter(([key, wallet]) => key.startsWith(`${guildId}:`) && isRecord(wallet))
+    .map(([key, wallet]) => normalizeWallet(wallet, key.slice(guildId.length + 1)))
     .slice(0, count);
 }
 
@@ -1120,21 +1221,31 @@ export function getLogs(guildId: string, category?: LogCategory, limit = 10): Lo
   const count = Math.min(MAX_LOGS, Math.max(1, toInteger(limit) ?? 10));
 
   return db()
-    .logs.filter((log) => log.guildId === guildId && (!category || log.category === category))
+    .logs.filter((log) => isRecord(log) && log.guildId === guildId && (!category || log.category === category))
     .slice(-count)
     .reverse();
 }
 
 /* ------------------------------------------------------------------ 경고 */
 
+/** 서버의 경고 배열. 손으로 고친 파일에서 배열이 아니면 빈 배열로 고칩니다. */
+function warningList(guildId: string): WarningEntry[] {
+  const stored = db().warnings[guildId];
+  if (!Array.isArray(stored)) {
+    db().warnings[guildId] = [];
+    return db().warnings[guildId];
+  }
+  return stored;
+}
+
 export function listWarnings(guildId: string, userId?: string): WarningEntry[] {
-  const all = db().warnings[guildId] ?? [];
+  const all = warningList(guildId).filter((entry) => isRecord(entry));
   const filtered = userId ? all.filter((warning) => warning.userId === userId) : all;
   return filtered.map((warning) => ({ ...warning }));
 }
 
 export function countWarnings(guildId: string, userId: string): number {
-  return (db().warnings[guildId] ?? []).filter((warning) => warning.userId === userId).length;
+  return warningList(guildId).filter((warning) => isRecord(warning) && warning.userId === userId).length;
 }
 
 /** 경고를 추가하고 서버 안에서 매겨진 번호를 돌려줍니다. */
@@ -1142,8 +1253,8 @@ export function addWarning(
   guildId: string,
   entry: { userId: string; moderatorId: string; reason: string },
 ): WarningEntry {
-  const list = db().warnings[guildId] ?? (db().warnings[guildId] = []);
-  const id = list.reduce((max, warning) => Math.max(max, toInteger(warning.id) ?? 0), 0) + 1;
+  const list = warningList(guildId);
+  const id = list.reduce((max, warning) => Math.max(max, toInteger(warning?.id) ?? 0), 0) + 1;
 
   const record: WarningEntry = {
     id,
@@ -1160,8 +1271,8 @@ export function addWarning(
 
 /** 번호로 경고 하나를 지웁니다. 그 유저의 경고가 아니면 null. */
 export function removeWarning(guildId: string, userId: string, id: number): WarningEntry | null {
-  const list = db().warnings[guildId] ?? [];
-  const index = list.findIndex((warning) => warning.userId === userId && warning.id === id);
+  const list = warningList(guildId);
+  const index = list.findIndex((warning) => isRecord(warning) && warning.userId === userId && warning.id === id);
   if (index < 0) return null;
 
   const [removed] = list.splice(index, 1);
@@ -1171,8 +1282,8 @@ export function removeWarning(guildId: string, userId: string, id: number): Warn
 
 /** 한 유저의 경고를 모두 지우고 지운 개수를 돌려줍니다. */
 export function clearWarnings(guildId: string, userId: string): number {
-  const list = db().warnings[guildId] ?? [];
-  const remaining = list.filter((warning) => warning.userId !== userId);
+  const list = warningList(guildId);
+  const remaining = list.filter((warning) => !isRecord(warning) || warning.userId !== userId);
   const removed = list.length - remaining.length;
 
   if (removed > 0) {

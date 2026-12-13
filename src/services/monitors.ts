@@ -15,17 +15,26 @@ import * as store from './store';
 
 export const TICK_MS = 30_000;
 let ticker: NodeJS.Timeout | null = null;
+let ticking = false;
 
 export function startMonitors(client: Client): void {
   if (ticker) return;
   ticker = setInterval(() => {
-    void tick(client);
+    // 로블록스 응답이 느릴 때 다음 주기가 겹쳐 돌면 요청이 두 배로 나갑니다.
+    if (ticking) return;
+    ticking = true;
+    void tick(client)
+      .catch((error) => console.error('[감시] 처리 실패:', error))
+      .finally(() => {
+        ticking = false;
+      });
   }, TICK_MS);
   ticker.unref?.();
   console.log('[감시] 백그라운드 감시를 시작했습니다.');
 }
 
 export function stopMonitors(): void {
+  ticking = false;
   if (ticker) {
     clearInterval(ticker);
     ticker = null;
@@ -61,6 +70,13 @@ export function parseCursorTime(cursorKey: string | undefined): number {
 /** 모든 서버의 감사 로그를 한 번 확인합니다. */
 export async function tick(client: Client): Promise<void> {
   if (!isMonitoring(client)) return;
+
+  // 만료된 인증 코드가 저장 파일에 쌓이지 않게 주기적으로 정리합니다.
+  try {
+    store.pruneExpiredPending();
+  } catch (error) {
+    console.error('[감시] 만료된 인증 코드를 정리하지 못했습니다:', error);
+  }
 
   for (const guild of client.guilds.cache.values()) {
     try {
