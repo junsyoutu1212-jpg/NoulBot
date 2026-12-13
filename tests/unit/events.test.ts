@@ -375,7 +375,9 @@ describe('messageCreate', () => {
     assert.equal(store.getWallet(GUILD, 'user-1').points, 1);
   });
 
-  describe('자동 이모지 반응', () => {
+  // [비활성화 2026-12-14] 지정 사용자 자동 이모지 반응 기능이 꺼져 있어 테스트도 건너뜁니다.
+  // 기능을 다시 켜면 describe.skip 을 describe 로 되돌리세요.
+  describe.skip('자동 이모지 반응', () => {
     const REACT_USER = '1024272755786518529';
 
     function guildWithEmojis(...names: string[]) {
